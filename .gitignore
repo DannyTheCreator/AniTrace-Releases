@@ -1,0 +1,50 @@
+# Keep local collections, backups and cache files out of Git.
+/data/*
+/public/bgm/
+/public/covers/
+/public/art/
+/public/licenses.txt
+*.db*
+*.sqlite*
+*.json
+
+# Only the distributed snapshots belong in the repository.
+!/data/catalog.json
+!/data/bangumi_titles.json
+!/data/bangumi_details.jsonl
+!/data/calendar.json
+!/data/cover_sources.json
+!/data/extra.json
+!/data/hero_art.json
+!/data/official_sites.json
+!/data/posters.json
+!/data/season_covers.json
+!/data/season_index.json
+
+# Logs, local configuration and signing keys
+*.log
+*.tmp
+.env*
+*.key
+*.pem
+*.pfx
+*.p12
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local environments, builds and reference material
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.build-env/
+.pytest_cache/
+build/
+dist/
+references/
+*.spec
+*.exe
+*.zip
+*.dll

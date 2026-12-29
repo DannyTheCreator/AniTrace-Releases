@@ -1,0 +1,88 @@
+/* Shared transitions for navigation, controls and panels. */
+.collectionHead{display:contents}
+#results{display:flow-root;background:var(--bg)}
+html{scrollbar-gutter:stable}
+
+@media(prefers-reduced-motion:no-preference){
+  :root{
+    --ease-enter:cubic-bezier(.2,.75,.25,1);
+    --ease-exit:cubic-bezier(.4,0,.8,.7);
+  }
+  /* The label stays still while the tint glides between segments. */
+  :is(.seg,.viewMode) button.active,.facet button[aria-pressed=true],.shareSwatches button[aria-pressed=true]{
+    position:relative;isolation:isolate;background:none;box-shadow:none;
+  }
+  :is(.seg,.viewMode) button.active:after,.facet button[aria-pressed=true]:after,.shareSwatches button[aria-pressed=true]:after{
+    content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;
+    background:var(--soft);pointer-events:none;
+  }
+  .shareSwatches button[aria-pressed=true]:after{background:var(--raised);box-shadow:0 1px 3px #0002}
+  nav button:after{transition:none}
+  .airDays :is(b,span,small){transition:color .15s}
+  .periodButton svg:last-child,.facetSwitch svg:last-child,.workTools svg:last-child,.credits summary svg{
+    transition:transform .18s var(--ease-enter)
+  }
+  .seasonSelect:has(.periodMenu:not([hidden])) .periodButton svg:last-child{transform:rotate(180deg)}
+  .periodMenu{
+    transition:opacity .14s,translate .16s var(--ease-enter),display .16s allow-discrete;
+  }
+  .periodMenu[hidden]{opacity:0;translate:0 -4px;pointer-events:none}
+  @starting-style{.periodMenu:not([hidden]){opacity:0;translate:0 -5px}}
+  /* A filter selection can redraw the heading without replaying a fold. */
+  @supports (interpolate-size:allow-keywords) and (transition-behavior:allow-discrete){
+    .foldable{
+      interpolate-size:allow-keywords;overflow:clip;overflow-clip-margin:5px;
+      transition:height .22s var(--ease-enter),padding-block .22s var(--ease-enter),
+        opacity .14s,display .22s allow-discrete;
+    }
+    .foldable[hidden]{height:0;opacity:0;padding-block:0}
+    @starting-style{.foldable:not([hidden]){height:0;opacity:0;padding-block:0}}
+  }
+
+  /* Align both snapshots at the top. Interpolating their heights would stretch
+     every cover when seven compact columns turn into one long list. */
+  #results[data-motion]{--shift:0 0;--duration:150ms;--delay:18ms}
+  #results:is([data-motion=scope],[data-motion=layout]){--shift:0 9px;--duration:190ms;--delay:50ms}
+  #results[data-motion=scope]:has(.airWeek),#results[data-motion=layout]:has(.wideCards){--shift:0 -7px}
+  #results[data-motion=nextDay]{--shift:12px 0;--delay:36ms}
+  #results[data-motion=previousDay]{--shift:-12px 0;--delay:36ms}
+  #results::view-transition{pointer-events:none}
+  #results::view-transition-group(root){animation:none}
+  #results::view-transition-old(root),#results::view-transition-new(root){
+    height:auto;object-fit:contain;object-position:top left;
+    mix-blend-mode:normal;pointer-events:none;
+  }
+  #results::view-transition-old(root){animation:resultOut 100ms ease-in-out both}
+  #results::view-transition-new(root){animation:resultIn var(--duration) var(--ease-enter) var(--delay) both}
+  @keyframes resultOut{to{opacity:0}}
+  @keyframes resultIn{from{opacity:0;translate:var(--shift)}}
+
+  :root[data-motion=theme]::view-transition{pointer-events:none}
+  :root[data-motion=theme]::view-transition-group(root){animation-duration:.18s}
+  /* The page already crossfades. Capture the final colors of every card. */
+  :root[data-motion=theme] :is(header,button,label,input,select,textarea,.stepper,.dateField,
+    .card h3,.airDays b,.airDays span,.airDays small,.chart .ordinal){transition-property:opacity,transform}
+  .palettePicker label{transition:background-color .16s,box-shadow .16s,color .16s}
+  .inspector .scene{transition:opacity .2s var(--ease-enter)}
+
+  /* Use the native dialog lifecycle, including Escape and backdrop dismissals. */
+  dialog,dialog::backdrop{
+    transition:opacity .14s var(--ease-exit),translate .14s var(--ease-exit),
+      display .14s allow-discrete,overlay .14s allow-discrete;
+  }
+  dialog[open],dialog[open]::backdrop{transition-duration:.2s;transition-timing-function:var(--ease-enter)}
+  dialog:not([open]),dialog:not([open])::backdrop{opacity:0;pointer-events:none}
+  dialog:not([open]){translate:0 5px}
+  @starting-style{
+    dialog[open]{opacity:0;translate:0 8px}
+    dialog[open]::backdrop{opacity:0}
+  }
+  #workDetails:not([hidden]),#cacheConfirm:not([hidden]),
+  .sharePreview canvas:not([hidden]),.sourceBio[open] .bio,.credits[open] p{
+    animation:panelIn .16s var(--ease-enter);
+  }
+  @keyframes panelIn{from{opacity:0;translate:0 -4px}}
+  #toast .floating{animation:noticeIn .18s var(--ease-enter),noticeOut .14s 6.36s var(--ease-exit) forwards}
+  @keyframes noticeIn{from{opacity:0;translate:0 7px}}
+  @keyframes noticeOut{to{opacity:0;translate:0 4px}}
+}

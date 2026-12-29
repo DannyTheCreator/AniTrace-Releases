@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<base href="/">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f1014">
+<script src="/preferences.js"></script>
+<title>放課後 · 动画收藏与追番</title>
+<link rel="icon" type="image/svg+xml" href="/logo.svg?v=5">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/extra.css">
+<link rel="stylesheet" href="/discovery.css">
+<link rel="stylesheet" href="/showcase.css">
+<link rel="stylesheet" href="/schedule.css">
+<link rel="stylesheet" href="/share.css">
+<link rel="stylesheet" href="/preferences.css">
+<link rel="stylesheet" href="/motion.css">
+<script src="icons.js" defer></script>
+<script src="motion.js" defer></script>
+<script src="discovery.js" defer></script>
+<script src="crops.js" defer></script>
+<script src="showcase.js" defer></script>
+<script src="app.js" defer></script>
+<script src="share.js" defer></script>
+<script src="downloads.js" defer></script>
+</head>
+<body>
+<header><div class="wrap head">
+<button class="logo" data-do="nav" data-v="home" aria-label="放課後 首页">
+  <svg class="brandType" aria-hidden="true" viewBox="0 0 465 132">
+    <g transform="translate(1 12)">
+      <g fill="#FFCE48">
+        <path d="M4 58 13 9Q14 5 18 7L46 25Q56 23 64 25L94 4Q97 2 98 6L106 54Q108 67 102 78C93 96 75 103 53 103 29 103 10 93 5 76Q2 68 4 58Z"/>
+        <path fill="#14151A" class="catEyes" d="M23 54Q23 48 28 48H31Q34 48 34 52V65Q34 71 29 71H26Q23 71 23 67ZM74 53Q74 47 79 47H82Q85 47 85 51V64Q85 70 80 70H77Q74 70 74 66Z"/>
+        <path fill="#14151A" d="M42 65Q54 69 66 65Q65 77 54 77T42 65Z"/>
+        <path fill="#CC7B1A" d="M38 22 47 25 55 24 44 37ZM57 24 64 25 72 20 62 37Z"/>
+      </g>
+    </g>
+    <g fill="currentColor" transform="matrix(.933 0 -.079 .95 134 12)">
+      <g>
+        <path d="M10 1H29L37 14H18ZM0 18H43V31H0Z"/>
+        <path d="M13 29H29L28 41H47V92Q47 104 34 104H21L17 90H31V54H26Q23 87 0 106V82Q10 66 13 29Z"/>
+        <path d="M61 0H78L73 17H104V31H67Q60 44 51 51V31Q57 20 61 0Z"/>
+        <path d="M84 29H100Q94 85 53 107V89Q80 69 84 29Z"/>
+        <path d="M54 49 66 38Q75 70 104 86V106Q67 88 54 49Z"/>
+      </g>
+      <g transform="translate(112)">
+        <path d="M5 3H34V13H5ZM1 19H37V30H1ZM5 36H34V46H5ZM5 52H34V62H5Z"/>
+        <path fill-rule="evenodd" d="M3 68H36V103H25V100H14V106H3ZM14 79V90H25V79Z"/>
+        <path fill-rule="evenodd" d="M42 3H104V51H42ZM54 14V22H92V14ZM54 32V40H92V32Z"/>
+        <path d="M66 9H80V106H66ZM39 57H108V69H39Z"/>
+        <path d="M55 66H70Q64 91 39 105V88Q50 80 55 66ZM92 66H77Q84 92 109 105V88Q97 80 92 66Z"/>
+      </g>
+      <g transform="translate(231)">
+        <path d="M19 1H36Q26 27 3 39L0 24Q12 16 19 1ZM21 31H37Q33 45 26 55V106H12V69L2 76 0 59Q16 47 23 31Z"/>
+        <path d="M60 0H79L60 21 67 26 91 3H109L68 42 91 40 87 32 100 27 113 53 100 58 97 51 38 56 37 43H48L57 35 37 21Z"/>
+        <path d="M57 53H74L70 60H105V71Q86 98 38 108L33 95Q73 88 88 72H60Q50 82 37 87L31 75Q48 68 57 53Z"/>
+        <path d="M61 70Q73 87 112 93L107 107Q67 99 50 78Z"/>
+      </g>
+    </g>
+  </svg>
+</button>
+<nav aria-label="主导航"></nav>
+<label class="search"><i data-icon="search"></i><input id="query" type="search" autocomplete="off" placeholder="搜索番剧、别名" aria-label="搜索全部番剧"><kbd>/</kbd></label>
+<button id="settings" class="icon" title="设置与备份" aria-label="设置与备份" data-do="settings"><i data-icon="settings"></i></button>
+</div></header>
+<main class="wrap" id="main"><div class="empty" id="catalogLoading" role="status">正在整理番剧图鉴…</div></main>
+<div id="cardPreview" role="region" aria-label="作品预览" hidden></div>
+<div id="batch"></div>
+<div id="toast" role="status"></div>
+<dialog id="modal"></dialog>
+<dialog id="resourceModal"></dialog>
+</body></html>

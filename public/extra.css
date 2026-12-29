@@ -1,0 +1,120 @@
+/* Keep the controls and the current search in view as results arrive. */
+dialog.downloadDialog{
+  --pad:26px;width:min(880px,94vw);height:min(840px,90dvh);max-height:94dvh;padding:0;
+  flex-direction:column;overflow:hidden;background:var(--panel);box-shadow:0 22px 110px #000a;
+}
+.downloadDialog[open]{display:flex}
+.downloadDialog .dialogHead{padding:18px var(--pad) 15px;margin:0;gap:14px;flex-wrap:nowrap}
+.downloadDialog h2{flex:none;font-size:20px}
+.releaseSubject{min-width:0;gap:4px;font-size:14px;color:var(--sub);margin-right:auto}
+.releaseSubject:before{content:'';height:16px;background:var(--control-border);width:1px;margin-right:10px;flex:none}
+.releaseSubject span,.releaseAliases button{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.releaseSubject:hover{color:white}
+.releaseControls{padding:0 var(--pad) 10px}
+.releaseSearch,.releaseFilters,.releaseMeta,.releaseActions,.releaseAliases,.releaseFooter,.releaseFooter>span:first-child,.get,.sourceNote,.sourceNote>span,.sourceNote>div,#sources{display:flex;align-items:center}
+.releaseSearch,.releaseFilters{gap:10px}
+.releaseControls label{position:relative;flex:1;min-width:0}
+.releaseControls label svg{position:absolute;top:50%;left:12px;transform:translateY(-50%);color:var(--dim);pointer-events:none}
+.releaseControls input,.releaseControls select{margin:0;border-radius:9px;height:42px}
+.releaseControls input{padding-left:38px}
+.releaseControls input:focus-visible,.releaseControls select:focus-visible{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--soft)}
+.releaseSearch input{font-size:15px}
+.releaseSearch button{height:42px;padding-inline:24px}
+.releaseAliases{gap:7px;margin-top:10px;font-size:12px;color:var(--dim);overflow:auto;scrollbar-width:thin}
+.releaseAliases:empty{display:none}
+.releaseAliases>span{flex:none}
+.releaseAliases button{display:block;min-width:0;line-height:27px;max-width:240px;padding:0 10px;background:var(--hover);border-radius:7px;color:var(--sub)}
+.releaseAliases button:hover{background:var(--soft);color:var(--accent)}
+#sources{gap:clamp(10px,2.6vw,28px);margin:8px 0 13px;border-bottom:1px solid var(--border);overflow:auto;scrollbar-width:thin}
+#sources button{position:relative;color:var(--sub);height:44px;gap:6px;font-weight:500}
+#sources small{font:600 11px/18px 'Segoe UI','Microsoft YaHei',sans-serif;color:var(--dim);font-variant-numeric:tabular-nums;padding-inline:5px;border-radius:5px;background:var(--hover)}
+#sources button:hover,#sources [aria-pressed=true]{color:var(--accent)}
+#sources [aria-pressed=true]:after{content:'';position:absolute;bottom:0;left:0;right:0;height:2px;background:var(--accent);border-radius:2px}
+#sources [aria-pressed=true] small{color:var(--accent);background:var(--soft)}
+#sources button.failed small{color:var(--gold)}
+#sources button:focus-visible,.releaseAliases button:focus-visible{outline-offset:-2px}
+.releaseFilters select,.releaseFilters input{background:var(--raised);font-size:13px;height:36px;border-color:var(--border);padding-block:6px}
+.releaseFilters select{width:111px;cursor:pointer;padding-inline:10px}
+#releaseList{flex:1;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--control-border) transparent;background:var(--field);outline-offset:-2px}
+#releaseList:focus-visible{outline:1px solid var(--accent)}
+.sourceNote{min-height:42px;padding:4px var(--pad);gap:0 14px;line-height:1.55;font-size:12px;flex-wrap:wrap;color:var(--sub);border-bottom:1px solid var(--border)}
+.sourceNote>span{margin-right:auto;gap:7px;overflow-wrap:anywhere;min-height:28px}
+.sourceNote>div{margin-left:auto;gap:17px}
+.sourceNote.origin span svg,.sourceNote.partial span svg{color:var(--accent)}
+.sourceNote.issue{background:color-mix(in srgb,var(--danger) 6%,var(--panel));color:var(--danger)}
+.sourceNote .plain,.sourceNote a{display:inline-flex;gap:5px;align-items:center;min-height:32px;color:var(--sub);font-weight:500}
+.sourceNote :is(.plain,a):is(:hover,:focus-visible){color:var(--accent)}
+.sourceNote.loading .plain{opacity:.65;cursor:progress}
+.sourceNote a svg{color:var(--dim)}
+@media(prefers-reduced-motion:no-preference){
+  .sourceNote.loading span svg{animation:spinSource 1.2s linear infinite}
+  @keyframes spinSource{to{transform:rotate(360deg)}}
+}
+.releaseEmpty{padding:46px 14px;text-align:center;color:var(--dim);display:grid;justify-items:center;gap:14px}
+.release{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px 24px;padding:17px var(--pad);border-bottom:1px solid var(--border)}
+.release:is(:hover,:focus-within){background:var(--hover)}
+.release>input{grid-column:1/-1;margin:0}
+.release strong{display:block;font-size:14px;font-weight:550;line-height:1.55;overflow-wrap:anywhere}
+.releaseMeta{font-size:12px;gap:6px 8px;flex-wrap:wrap;color:var(--dim);overflow-wrap:anywhere;font-variant-numeric:tabular-nums;margin-top:8px}
+.releaseMeta b{padding:1px 6px;border-radius:4px;background:var(--hover);color:var(--sub);font-size:11px;font-weight:600}
+.releaseMeta b:first-child{color:var(--accent);background:var(--soft)}
+.releaseMeta small{font-size:inherit;color:var(--dim)}
+.releaseMeta span:not(:empty)+small:before{content:"";display:inline-block;height:10px;margin-right:8px;border-left:1px solid var(--control-border)}
+.releaseMeta span:empty{display:none}
+.releaseActions{gap:10px;font-size:13px}
+.releaseActions .plain,.get{min-height:36px;padding-inline:12px;border-radius:8px;white-space:nowrap;font-weight:550}
+.releaseActions .plain{color:var(--sub);min-width:6em;border:1px solid var(--border)}
+.releaseActions .plain:hover{color:var(--text);background:var(--hover)}
+.get{gap:5px;background:var(--soft);color:var(--accent)}
+.get:hover{background:var(--paint);color:var(--on-accent)}
+#releaseList>.continueList{display:flex;min-height:42px;font-size:14px;margin:7px auto}
+#releaseList>.continueList:hover{color:var(--accent)}
+.releaseFooter{padding:12px var(--pad);font-size:12px;color:var(--dim);gap:16px;justify-content:space-between;border-top:1px solid var(--border)}
+.releaseFooter>span:first-child{gap:4px;white-space:nowrap;flex:none}
+.releaseFooter b{color:white;font-size:14px}
+.releaseFooter button{margin-left:8px}
+@media(max-width:700px){
+  dialog.downloadDialog{--pad:16px;width:96vw;height:94dvh;max-width:96vw}
+  .downloadDialog .dialogHead{padding-block:10px 7px;gap:9px}
+  .downloadDialog h2{font-size:17px}
+  .releaseSubject{font-size:13px}.releaseSubject:before{margin-right:4px}
+  .releaseSearch,.releaseFilters{gap:6px}
+  .releaseSearch button{height:38px;padding-inline:17px}
+  .releaseSearch input{font-size:14px;height:38px}
+  .releaseControls{padding-bottom:10px}
+  .releaseFilters select{width:92px;font-size:12px;padding-inline:6px}
+  .releaseFilters input{font-size:12px;padding-left:30px}
+  .releaseFilters label svg{left:8px}
+  #sources{margin:4px 0 9px;justify-content:space-between;gap:12px}
+  #sources button{font-size:13px;gap:4px}
+  #sources small{font-size:10px;padding-inline:4px}
+  .releaseFooter{flex-wrap:wrap;gap:3px 12px;padding-block:8px;font-size:11px}
+  .release{grid-template-columns:minmax(0,1fr);gap:9px}
+  .releaseActions{font-size:12px;justify-content:flex-end}
+  .release strong{font-size:13px}.release{padding-block:12px}
+}
+@media(max-width:510px){
+  .releaseAliases{display:grid;grid-template-columns:auto repeat(2,minmax(0,1fr));gap:5px 7px}
+  .releaseAliases>span{grid-row:span 2}
+  .releaseAliases button{padding-inline:7px;text-align:left;line-height:29px}
+  .releaseAliases button:last-child:nth-child(even){grid-column:2/-1;max-width:none}
+  .sourceNote{gap:0 6px;font-size:11px;min-height:38px;padding-block:3px}
+  .sourceNote>div{gap:10px}
+  .sourceNote>span{gap:5px}
+  .releaseFilters select{width:81px}
+  #sources{gap:8px}
+  #sources button{height:54px;flex-direction:column;font-size:12px;gap:1px}
+  #sources small{line-height:16px}
+  .releaseMeta{font-size:11px;gap:4px 6px}
+  .releaseActions>*{flex:1;justify-content:center;min-height:38px}
+}
+@media(max-width:365px){
+  .releaseFilters label svg{display:none}
+  .releaseFilters input{padding-inline:6px}
+}
+@media(max-height:550px){
+  dialog.downloadDialog{overflow:auto}
+  dialog.downloadDialog[open]{display:block}
+  #releaseList{overflow:visible}
+  .downloadDialog .dialogHead{position:sticky;top:0;background:var(--panel);z-index:1;padding-block:6px}
+}

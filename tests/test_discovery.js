@@ -1,0 +1,1352 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+const root=path.join(__dirname,'..');
+
+// Load the actual browser scripts. Stop at routing so no browser or user library is needed.
+async function app(catalog=[],library={},clock){
+  const events={},target={addEventListener(){}};
+  const inputEvents={},input={value:'',addEventListener(name,fn){inputEvents[name]=fn}};
+  const data={'/api/catalog':catalog,'/api/library':library};
+  const ctx=vm.createContext({
+    console,window:target,history:{},URLSearchParams,
+    document:{getElementById:()=>target,querySelector:q=>q==='#query'?input:target,querySelectorAll:()=>[],
+      addEventListener(event,fn){(events[event]??=[]).push(fn)}},
+    IntersectionObserver:class{},ResizeObserver:class{},
+    fetch:async url=>({json:()=>data[url]})
+  });
+  if(clock)ctx.Date=clock;
+  const run=code=>vm.runInContext(code,ctx);
+  const load=name=>run(fs.readFileSync(path.join(root,'public',name),'utf8'));
+  load('icons.js');
+  load('discovery.js');
+  load('crops.js');
+  load('showcase.js');
+  let ready=false;
+  ctx.route=()=>{ready=true};
+  await load('app.js');
+  assert.ok(ready);
+  return {ctx,run,events,input,inputEvents};
+}
+
+function show(id,extra={}){
+  return {id,title:'番剧 '+id,year:2023,q:0,date:'2023-01-01',type:'TV',eps:12,
+    tags:[],related:[],aliases:[],votes:200,pic:'https://lain.bgm.tv/'+id+'.jpg',...extra};
+}
+
+test('ratings include both 6 and 8 in the neutral range and prefer a personal score',async()=>{
+  const {ctx:{previewRating}}=await app();
+  for(const [score,mood] of [[5.9,'sad'],[6,'neutral'],[8,'neutral'],[8.1,'happy']]){
+    assert.match(previewRating(score),new RegExp('faceScore '+mood));
+  }
+  assert.equal(previewRating(0),'');
+  assert.equal(previewRating(undefined),'');
+  assert.match(previewRating(9,5),/faceScore sad[\s\S]*我评 5/);
+  assert.equal(previewRating(9,0),previewRating(9));
+});
+
+test('leaving a preview keeps keyboard navigation but releases a cancelled mouse click',async()=>{
+  const {ctx,run,events}=await app();
+  let keyboard,expire;
+  Object.assign(ctx,{Node:class{},clearTimeout(){},setTimeout(fn){expire=fn}});
+  const link=new ctx.Node(),preview=run('preview');
+  Object.assign(preview,{hidden:false,dataset:{id:'1'},contains:node=>node===link,
+    matches:selector=>selector===':focus-within'||(keyboard&&selector===':has(:focus-visible)')});
+  run('previewEntry={removeAttribute(){}}');
+  for(keyboard of [true,false]){
+    for(const handler of events.pointerout)handler({pointerType:'mouse',target:link,relatedTarget:null});
+    expire();
+    assert.equal(preview.hidden,!keyboard);
+    assert.equal(run('!!previewEntry'),keyboard);
+  }
+});
+
+test('Escape on a clicked tile keeps the tab stop without pinning its focus ring',async()=>{
+  const {ctx}=await app();
+  let ring;
+  const entry={
+    matches:selector=>selector===':focus-visible'&&ring,
+    blur(){ctx.document.activeElement=null},
+    focus(options){
+      if(ctx.document.activeElement===this)return;
+      ctx.document.activeElement=this;
+      ring=options.focusVisible!==false;
+    },
+    getBoundingClientRect:()=>({top:100,bottom:250})
+  };
+  Object.assign(ctx,{innerHeight:800,inspectorTile:()=>entry,revealTile(){}});
+  for(const [fromPointer,focused] of [[true,entry],[false,entry],[true,{}]]){
+    ring=true;
+    ctx.document.activeElement=focused;
+    ctx.focusTile({fromPointer});
+    assert.equal(ctx.document.activeElement,entry);
+    assert.equal(ring,!fromPointer||focused!==entry);
+  }
+});
+
+test('returning to a shelf only scrolls if the whole tile is outside the visible area',async()=>{
+  const {ctx}=await app();
+  let bounds,scrolled;
+  const entry={focus(){},getBoundingClientRect:()=>bounds,scrollIntoView(){scrolled=true}};
+  ctx.document.querySelector=()=>({offsetHeight:72});
+  Object.assign(ctx,{innerHeight:550,inspectorTile:()=>entry,revealTile(){}});
+  for(const [top,bottom,hidden] of [[-10,104,false],[420,552,false],[-60,72,true],[550,690,true]]){
+    bounds={top,bottom};
+    scrolled=false;
+    ctx.focusTile({fromPointer:true});
+    assert.equal(scrolled,hidden);
+  }
+});
+
+test('home inline entries prefetch on dwell without opening a second preview',async()=>{
+  const a=show('42',{hasOfficialSite:true,studio:'Studio',tags:['动作']});
+  const {ctx,run}=await app([a]);
+  let dwell,description,prefetch;
+  const preview=run('preview');
+  Object.assign(preview,{hidden:true,dataset:{}});
+  Object.assign(ctx,{clearTimeout(){},setTimeout(fn){dwell=fn},
+    checkScene:(item,preload)=>prefetch=[item.id,preload],refreshPreview(){}});
+  const entry={isConnected:true,dataset:{v:'42',do:'inspect'},closest:()=>null,
+    setAttribute:(k,v)=>description=[k,v],removeAttribute(){}};
+  run("page='home'");
+  ctx.queuePreview(entry);
+  dwell();
+  assert.equal(preview.hidden,true);
+  assert.equal(description,undefined);
+  assert.deepEqual(prefetch,['42',true]);
+  ctx.hidePreview();
+  run("page='browse'");
+  ctx.queuePreview(entry);
+  dwell();
+  assert.equal(preview.hidden,false);
+  assert.deepEqual(description,['aria-describedby','cardPreview']);
+});
+
+test('home dwell decodes only locally available artwork and the opened panel reuses its URL',async()=>{
+  const {ctx,run}=await app();
+  const seen=[];
+  ctx.Image=class{async decode(){seen.push([this.src,this.fetchPriority])}};
+  const a=show('1',{keyArt:{version:'art',frame:193,x:50,y:38}});
+  ctx.prepareInspectorArt(a);
+  assert.equal(seen.length,0);
+  a.keyArt.cached=true;
+  const b=show('2',{cachedOriginal:true});
+  for(const item of [a,b]){
+    ctx.prepareInspectorArt(item);
+    assert.deepEqual(seen.at(-1),[ctx.inspectorSource(item),'low']);
+    assert.ok(seen.at(-1)[0].endsWith('cached=1'));
+  }
+  run("coverMode='standard'");
+  ctx.prepareInspectorArt(a);
+  assert.equal(seen.length,2);
+});
+
+test('hover artwork is optional, local only and respects image preferences',async()=>{
+  const {ctx,run}=await app();
+  const a=show('42',{keyArt:{x:56,y:20,frame:193,version:'v2'},score:8.2,studio:'A & B'});
+  assert.doesNotMatch(ctx.previewBody(a),/<img/);
+  const poster={complete:true,naturalWidth:400,getAttribute:()=>'/cover/42'};
+  assert.match(ctx.previewStill(a,poster),/src="\/cover\/42"/);
+  assert.equal(ctx.previewStill(a,{...poster,complete:false}),'');
+  assert.equal(ctx.previewStill(a,{...poster,getAttribute:()=>'https://outside.example/photo.jpg'}),'');
+  a.keyArt.cached=true;
+  assert.match(ctx.previewBody(a),/src="\/keyart\/42\?v=v2&amp;cached=1"/);
+  a.keyArt.crop=[40,0,50,100];
+  assert.match(ctx.previewStill(a),/--portion-x:0\.5;--portion-y:1;--offset-x:-80%;--offset-y:0%/);
+  assert.doesNotMatch(ctx.previewStill({...a,keyArt:{...a.keyArt,cached:false}},poster),/--portion-x/);
+  a.keyArt.unavailable=true;
+  assert.equal(ctx.previewStill(a),'');
+  a.banner=true;
+  assert.match(ctx.previewStill(a),/\/art\/42\.jpg/);
+  run("coverMode='standard'");
+  assert.equal(ctx.previewStill(a),'');
+});
+
+test('large preview headings link directly to the detail URL and preserve formatted titles',async()=>{
+  const a=show('42',{title:'A & B 第三季'});
+  const {ctx}=await app([a]);
+  for(const html of [ctx.masthead(a),ctx.filmTitle(a,'h2',true)]){
+    assert.match(html,/class="titleLink" href="\/anime\/bgm-42" data-do="open" data-v="42"/);
+    assert.match(html,/A &amp; B <em>第三季<\/em>/);
+  }
+  assert.doesNotMatch(ctx.detailView(a),/class="titleLink"/);
+  assert.doesNotMatch(ctx.filmTitle(a,'h3'),/<a /);
+});
+
+test('the home edition uses the broadcast quarter once and keeps series lettering on the billboard',async()=>{
+  const item=show('568244',{title:'药屋少女的呢喃 第三季',jp:'薬屋のひとりごと 第3期',q:3,year:2026});
+  const {ctx,run}=await app([item]);
+  run('year=2026;q=3');
+  const html=ctx.heroInfo(item);
+  assert.match(html,/本季推荐<span>2026 年秋季<\/span>/);
+  assert.equal(html.split('2026 年秋季').length,2);
+  assert.match(html,/class="filmTitle seal"[\s\S]*<em>第三季<\/em>/);
+  assert.match(html,/lang="ja"><span>薬屋のひとりごと 第3期<\/span><svg class="hairpin"/);
+  assert.doesNotMatch(ctx.filmTitle(item,'h2',true)+ctx.filmTitle(item,'h3'),/seal|--title-units|hairpin/);
+  assert.match(ctx.filmMeta(item,false),/2026 年秋季/);
+  run('year=2024;q=0');
+  assert.match(ctx.heroInfo(item),/经典回顾<span>2026 年秋季<\/span>/);
+});
+
+test('the diary bookmark keeps its title link, original name and illustration on the home cover',async()=>{
+  const tags=['恋爱','喜剧','剧情','校园','日常'];
+  const item=show('493016',{title:'异国日记',jp:'違国日記',q:0,year:2026,tags,eps:13});
+  const {ctx,run}=await app([item]);
+  run('year=2026;q=0');
+  const html=ctx.heroInfo(item);
+  assert.match(html,/本季推荐<span>2026 年冬季<\/span>/);
+  assert.match(html,/<h1 [^>]+><a class="titleLink" [^>]*data-v="493016"[^>]*>异国日记<\/a><\/h1>/);
+  assert.match(html,/lang="ja"><span>違国日記<\/span>/);
+  assert.match(html,/lang="en">Journal with Witch<\/span>\s*<svg [^>]*aria-hidden="true"/);
+  assert.match(html,/剧情<\/span><span>日常<\/span><span>校园/);
+  assert.match(html,/槙生/);
+  assert.doesNotMatch(ctx.filmTitle(item,'h2',true)+ctx.filmTitle(item,'h3'),/masthead|diaryNote|Journal with Witch/);
+  assert.deepEqual(item.tags,['恋爱','喜剧','剧情','校园','日常']);
+});
+
+test('long seasons, repeated names and untrusted titles keep a single readable home heading',async()=>{
+  const {ctx}=await app();
+  const title='测试 & <电影> 第二&第三赛段';
+  const heading=ctx.masthead(show('23',{title,jp:title}));
+  assert.match(heading,/测试 &amp; &lt;电影&gt;<br><em>第二&amp;第三赛段<\/em>/);
+  assert.doesNotMatch(heading,/originalName|seal|<电影>/);
+  const translated=ctx.masthead(show('22',{title:'雨',jp:'風 & <雨>'}));
+  assert.match(translated,/風 &amp; &lt;雨&gt;/);
+  assert.doesNotMatch(translated,/hairpin|<雨>/);
+});
+
+test('a metadata refresh keeps keyboard focus on the title without stealing it from other controls',async()=>{
+  const item=show('23',{title:'雨'}),{ctx,run}=await app([item]);
+  run('heroItems=all;hero=0');
+  const info={},art={setAttribute(){}};
+  let focused=0;
+  const title={focus(options){assert.equal(options.preventScroll,true);focused++}};
+  ctx.document.querySelector=selector=>({
+    '.heroInfo':info,'.storyArt':art,'.heroInfo .titleLink':title
+  })[selector]||null;
+  ctx.document.activeElement={closest:selector=>selector==='.heroInfo .titleLink'?title:null};
+  ctx.refreshMetadata(item,item.pic);
+  assert.equal(focused,1);
+  ctx.document.activeElement={closest:()=>null};
+  ctx.refreshMetadata(item,item.pic);
+  assert.equal(focused,1);
+});
+
+test('numbered recommendations retain the actual slide targets, accessible names and pause control',async()=>{
+  const {ctx,run}=await app([show('1',{title:'春'}),show('2',{title:'夏'})]);
+  run('heroItems=all;hero=1');
+  const html=ctx.feature();
+  assert.match(html,/data-do="pauseHero"/);
+  assert.match(html,/data-do="slide" data-v="0"[^>]*aria-label="展示春" aria-pressed="false"[\s\S]*?<b aria-hidden="true">01<\/b><i><\/i>/);
+  assert.match(html,/data-do="slide" data-v="1"[^>]*aria-label="展示夏" aria-pressed="true"[\s\S]*?<b aria-hidden="true">02<\/b><i><\/i>/);
+  run('heroItems=all.slice(0,1);hero=0');
+  assert.doesNotMatch(ctx.feature(),/slideControls|pauseHero/);
+});
+
+test('only a horizontal touch on the billboard claims a swipe, leaving buttons, scroll and pinch alone',async()=>{
+  const {ctx,run}=await app([show('1'),show('2')]);
+  run('heroItems=all');
+  Object.assign(run('spotlightObserver'),{disconnect(){},observe(){}});
+  const stage={classList:{toggle(){},remove(){}}};
+  const slides=[];
+  ctx.document.querySelector=()=>stage;
+  ctx.showSlide=i=>slides.push(i);
+  ctx.watchSpotlight();
+  function drag(x,y,{button=false,touches=1,cancel=false}={}){
+    let claimed=false;
+    const end={clientX:x,clientY:y,pointerId:1,type:cancel?'pointercancel':'pointerup'};
+    stage.onpointerdown({pointerType:'touch',isPrimary:true,target:{closest:()=>button},
+      clientX:100,clientY:100,pointerId:1});
+    stage.ontouchmove({cancelable:true,touches:Array(touches).fill(end),preventDefault(){claimed=true}});
+    stage.onpointerup(end);
+    return claimed;
+  }
+  assert.equal(drag(97,180),false);
+  assert.equal(drag(96,101),false);
+  assert.equal(drag(8,101,{button:true}),false);
+  assert.equal(drag(8,101,{touches:2,cancel:true}),false);
+  assert.deepEqual(slides,[]);
+  assert.equal(drag(8,101),true);
+  assert.deepEqual(slides,[1]);
+});
+
+test('switching seasons replaces the local banner with the selected season’s full cover',async()=>{
+  const {ctx,run}=await app([
+    show('1',{banner:true}),show('2',{q:1,date:'2023-04-01',cachedThumb:true})
+  ]);
+  run('year=2023;q=0');
+  ctx.homepage();
+  assert.match(ctx.feature(),/src="\/art\/1\.jpg"/);
+  run('q=1');
+  ctx.homepage();
+  const next=ctx.feature();
+  assert.doesNotMatch(next,/\/art\/1\.jpg/);
+  assert.match(next,/src="\/original\/2"/);
+  assert.doesNotMatch(next,/src="\/cover\/2\b/);
+  assert.match(next,/src="\/thumb\/2"/);
+});
+
+test('every slide uses the original independently of list quality, with explicit data-saving overrides',async()=>{
+  const items=Array.from({length:4},(_,i)=>show(String(200+i)));
+  const {ctx,run}=await app(items);
+  run('year=2023;q=0');
+  ctx.homepage();
+  for(let n=0;n<4;n++){
+    const id=run('hero='+n+';heroItems[hero].id');
+    const scene=ctx.feature().split('class="heroCopy"')[0];
+    assert.match(scene,new RegExp('src="/original/'+id+'"'));
+    assert.match(scene,/fetchpriority="high"/);
+    assert.doesNotMatch(ctx.filmCard(items[n],'picked'),/\/original\//);
+  }
+  ctx.window.navigator={connection:{saveData:true}};
+  assert.doesNotMatch(ctx.feature(),/\/original\//);
+  run("coverMode='original'");
+  assert.match(ctx.feature(),/\/original\//);
+  run("coverMode='standard'");
+  assert.doesNotMatch(ctx.feature(),/\/original\//);
+  assert.doesNotMatch(ctx.screenArt(show('mal700')),/\/original\//);
+});
+
+test('all ten years of seasonal and annual recommendations have official art without a local cache',async()=>{
+  const art=JSON.parse(fs.readFileSync(path.join(root,'data','hero_art.json')));
+  const catalog=JSON.parse(fs.readFileSync(path.join(root,'data','catalog.json')));
+  const sources=JSON.parse(fs.readFileSync(path.join(root,'data','season_index.json')));
+  for(const a of catalog){
+    Object.assign(a,sources[a.id]);
+    const entry=art[a.id];
+    if(entry)a.keyArt={...entry,version:entry.sha256.slice(0,16)};
+  }
+  // The current quarter has an extra classic. Freeze the catalog snapshot so
+  // switching calendar years cannot hide a missing recommendation in this test.
+  class SnapshotDate extends Date{
+    constructor(...args){super(...(args.length?args:[2026,11,29]))}
+  }
+  const {ctx,run}=await app(catalog,{},SnapshotDate);
+  const seen=new Set();
+  let slots=0;
+  for(let y=2017;y<=2026;y++)for(let quarter=-1;quarter<=3;quarter++){
+    run(`year=${y};q=${quarter};hero=0;homepage()`);
+    const items=run('heroItems');
+    assert.ok(items.length,`${y} Q${quarter}`);
+    slots+=items.length;
+    if(y===2025&&quarter===0)assert.deepEqual(Array.from(items,a=>a.id).sort(),['430699','471578','471793','486347']);
+    if(y===2026&&quarter===0){
+      assert.equal(items[0].id,'493016');
+      assert.deepEqual(Array.from(items.slice(1),a=>a.id).sort(),['443106','515759','517057','525565']);
+    }
+    for(const [i,a] of items.entries()){
+      seen.add(a.id);
+      assert.ok(art[a.id],a.title);
+      run('hero='+i);
+      assert.ok(ctx.feature().includes(`src="/keyart/${a.id}?v=${art[a.id].sha256.slice(0,16)}"`));
+    }
+  }
+  assert.equal(slots,196);
+  assert.equal(seen.size,156);
+  // Shelf-only selections outside the ten-year carousel also need reviewed
+  // landscape art. Do not let them silently switch back to a tiny poster.
+  const classics=['975','43558','85631','113292','150490','277554','373247','386195','348335','331535','389571'];
+  for(const key of classics){
+    const a=catalog.find(item=>item.id===key);
+    assert.equal(a.keyArt.shelfOnly,true);
+    assert.ok(a.keyArt.w>=1280&&a.keyArt.h>=720&&a.keyArt.w>a.keyArt.h);
+    assert.match(ctx.inspectorArt(a),new RegExp('/keyart/'+key+'\\?v='+art[key].sha256.slice(0,16)));
+  }
+  assert.deepEqual([...seen].sort(),Object.keys(art).filter(id=>!art[id].shelfOnly).sort());
+});
+
+test('a collected copy keeps the reviewed crop only when its file version matches',async()=>{
+  const version='015831ba30e88f25';
+  const item=show('493016',{keyArt:{version,x:50,y:46,frame:130},sceneArt:{version}});
+  const {ctx,run,events}=await app([item]);
+  const work=run('index["493016"]');
+  run("coverMode='standard'");
+  assert.match(ctx.billboard(work),/--key-position:50% 46%[\s\S]*src="\/scene\/493016\?v=015831ba30e88f25"/);
+  work.sceneArt.version='another-file';
+  assert.doesNotMatch(ctx.billboard(work),/keyVisual|\/scene\/|\/keyart\//);
+  work.sceneArt.version=version;
+  work.keyArt.cached=true;
+  const scene={closest:()=>null};
+  const image={isConnected:true,dataset:{keyArt:work.id},src:ctx.keyArtURL(work),
+    getAttribute:()=>image.src,matches:q=>q==='img',closest:q=>q==='.scene'?scene:null};
+  assert.match(image.src,/^\/keyart\/493016/);
+  for(const fn of events.error)fn({target:image});
+  assert.equal(image.src,'/scene/493016?v='+version);
+  assert.equal(scene.outerHTML,undefined);
+  for(const fn of events.error)fn({target:image});
+  assert.match(scene.outerHTML,/fromPoster/);
+  assert.doesNotMatch(ctx.billboard(work),/keyVisual/);
+});
+
+test('a billboard uses its own crop and caps both axes in physical pixels',async()=>{
+  const {ctx}=await app();
+  const a=show('42',{banner:true,keyArt:{version:'v1',x:100,y:15,frame:134,crop:[60,5,40,80]}});
+  assert.match(ctx.billboard(a),/--portion-x:0\.4;--portion-y:0\.8;--offset-x:-150%;--offset-y:-6\.25%/);
+  assert.match(ctx.billboard(a),/data-key-art="42"/);
+  assert.doesNotMatch(ctx.billboard(a),/\/art\/42|\/original\/42|coverPreview/);
+  assert.doesNotMatch(ctx.screenArt(a,true),/keyart/);
+  const style={},states=new Set();
+  const image={naturalWidth:1920,naturalHeight:1080,dataset:{keyArt:'42'},
+    closest:()=>({clientWidth:1692,clientHeight:647}),
+    parentElement:{style:{setProperty:(k,v)=>style[k]=v}},
+    classList:{add:name=>states.add(name),toggle:(name,value)=>value?states.add(name):states.delete(name)}};
+  for(const dpr of [1.5,2,1]){
+    ctx.window.devicePixelRatio=dpr;
+    ctx.sizeBillboard(image);
+    assert.equal(style['--source-width'],1920/dpr+'px');
+    assert.equal(style['--source-height'],1080/dpr+'px');
+    assert.ok(states.has('sized'));
+    assert.equal(states.has('shortArt'),dpr===2);
+  }
+});
+
+test('every expandable home shelf shares the HD path while tiles keep ordinary covers',async()=>{
+  const a=show('622288',{score:6.5,sceneArt:{version:'30521b3e081f6d06',w:1200,h:1200}});
+  const {ctx,run}=await app([a]);
+  const panel={isConnected:false},track={querySelector:()=>null,classList:{add(){}},
+    insertAdjacentHTML:(where,markup)=>panel.html=markup};
+  ctx.inspectorTile=()=>({closest:()=>track,setAttribute(){}});
+  ctx.revealTile=ctx.pointToTile=ctx.showInspectorTab=()=>{};
+  ctx.document.querySelector=()=>panel;
+  for(const key of ['picked','library','schedule','annual','movies','atlas','gems','classics']){
+    const tile=ctx.filmCard(a,key);
+    assert.match(tile,/data-do="inspect"/);
+    assert.doesNotMatch(tile,/\/scene\/|\/original\/|\/keyart\//);
+    run("inspector={id:'622288',tab:'overview',key:'"+key+"'}");
+    ctx.mountInspector();
+    assert.match(panel.html,/src="\/scene\/622288\?v=30521b3e081f6d06"/);
+    assert.doesNotMatch(panel.html,/\/original\//);
+  }
+  // The season carousel alone retains its curated selection.
+  assert.doesNotMatch(ctx.billboard(a),/\/scene\//);
+  a.keyArt={version:'reviewed',x:50,y:20,frame:134};
+  assert.match(ctx.inspectorArt(a),/src="\/keyart\/622288\?v=reviewed"/);
+  await ctx.upgradeInspector(a,{isConnected:true});
+  assert.match(ctx.inspectorArt(show('91')),/src="\/original\/91"/);
+  assert.match(ctx.inspectorArt(show('mal123',{sceneArt:a.sceneArt})),/\/scene\/mal123/);
+});
+
+test('collection follows the service quality policy without a per-page limit on manual requests',async()=>{
+  const shows=Array.from({length:9},(_,i)=>show(String(i+1),{hasOfficialSite:true}));
+  const {ctx,run}=await app(shows);
+  const calls=[],options=[];
+  ctx.fetch=async(url,request)=>{
+    if(url==='/api/cache')options.push(JSON.parse(request.body));
+    else calls.push(url);
+    return {ok:true,json:()=>({})};
+  };
+  ctx.window.navigator={connection:{saveData:true}};
+  await ctx.syncArtworkMode();
+  ctx.window.navigator.connection.saveData=false;
+  run("coverMode='standard'");
+  await ctx.syncArtworkMode();
+  run("coverMode='smart'");
+  await ctx.syncArtworkMode();
+  assert.deepEqual(options,[{action:'quality',hd:false},{action:'quality',hd:false},{action:'quality',hd:true}]);
+  assert.deepEqual(calls,[]);
+  for(const a of shows)await ctx.checkScene(a);
+  assert.deepEqual(calls,shows.map(a=>'/api/scene/'+a.id));
+});
+
+test('a paused background check cannot swallow an explicit click on the same card',async()=>{
+  const a=show('622288'),{ctx}=await app([a]);
+  const calls=[];
+  ctx.fetch=async url=>{
+    calls.push(url);
+    return {ok:true,json:()=>url.includes('?')?{paused:true}:{}};
+  };
+  await Promise.all([ctx.checkScene(a,true),ctx.upgradeInspector(a,{isConnected:true})]);
+  assert.deepEqual(calls,['/api/scene/622288?preload=1','/api/scene/622288']);
+});
+
+test('a pending lookup is shared and cannot replace a closed panel or refill after clearing',async()=>{
+  const a=show('622288'),{ctx}=await app([a]);
+  let finish,count=0;
+  ctx.fetch=()=>{
+    count++;
+    return new Promise(resolve=>{finish=()=>resolve({ok:true,json:()=>({version:'30521b3e081f6d06'})})});
+  };
+  const panel={isConnected:true};
+  const warm=ctx.checkScene(a,true),click=ctx.upgradeInspector(a,panel);
+  assert.equal(count,1);
+  panel.isConnected=false;
+  finish();
+  await Promise.all([warm,click]);
+  assert.equal(a.sceneArt.version,'30521b3e081f6d06');
+  await ctx.checkScene(a);
+  assert.equal(count,1);
+  ctx.forgetScenes();
+  const next=ctx.checkScene(a);
+  assert.equal(count,2);
+  ctx.forgetScenes();
+  finish();
+  await next;
+  assert.equal(a.sceneArt,undefined);
+  assert.equal(a.nextSceneCheck,undefined);
+});
+
+// Model the existing visible scene and the detached scene used for decoding.
+// Derive image URLs from the real markup, including the crop of a key visual.
+function inspectorPanel(ctx,src=''){
+  const panel={isConnected:true,swaps:[],decodes:[],querySelector:q=>q==='.scene'?panel.scene:null};
+  function scene(url,markup=''){
+    const img={getAttribute:k=>k==='src'?url:null,async decode(){
+      panel.decodes.push(url);
+      await panel.onDecode?.(url);
+    }};
+    return {markup,querySelector:()=>url?img:null,replaceWith(next){panel.scene=next;panel.swaps.push(next)}};
+  }
+  panel.scene=scene(src);
+  ctx.document.createElement=()=>({
+    set innerHTML(markup){
+      const tag=markup.match(/<img [^>]*data-(?:scene-art|key-art|cover)="[^"]+"[^>]*>/)?.[0];
+      const url=tag?.match(/ src="([^"]+)"/)?.[1].replaceAll('&amp;','&');
+      this.firstElementChild=scene(url,markup);
+    }
+  });
+  ctx.paintScene=(next,image)=>{
+    assert.equal(panel.scene,next);
+    assert.equal(next.querySelector(),image);
+  };
+  return panel;
+}
+
+test('expanded artwork is decoded off screen, then swapped only while the same panel is open',async()=>{
+  const a=show('1'),{ctx}=await app([a]);
+  const version='abcdef1212345678';
+  ctx.fetch=async()=>({ok:true,json:()=>({version})});
+  const panel=inspectorPanel(ctx);
+  panel.onDecode=url=>{
+    assert.equal(url,'/scene/1?v='+version);
+    if(panel.decodes.length===1)panel.isConnected=false;
+    if(panel.decodes.length===2)throw Error('bad image');
+  };
+  await ctx.upgradeInspector(a,panel);
+  panel.isConnected=true;
+  await ctx.upgradeInspector(a,panel);
+  assert.equal(panel.swaps.length,0);
+  await ctx.upgradeInspector(a,panel);
+  assert.equal(panel.swaps.length,1);
+  assert.match(panel.scene.markup,/data-scene-art="1"/);
+  // A restored panel already showing that image needs no second decode.
+  await ctx.upgradeInspector(a,panel);
+  assert.equal(panel.decodes.length,3);
+});
+
+test('a background retry can fill an earlier miss before its remote retry deadline',async()=>{
+  const a=show('622288'),{ctx}=await app([a]);
+  const calls=[],version='30521b3e081f6d06',due=Date.now()+604800000;
+  ctx.fetch=async url=>{
+    calls.push(url);
+    return {ok:true,json:()=>url.startsWith('/api/artwork/')?{sceneArt:{version},nextSceneCheck:due}:{}};
+  };
+  await ctx.checkScene(a,true);
+  assert.ok(a.nextSceneCheck>Date.now());
+  const panel=inspectorPanel(ctx,'/original/622288');
+  await ctx.upgradeInspector(a,panel);
+  assert.deepEqual(calls,['/api/scene/622288?preload=1','/api/artwork/622288']);
+  assert.deepEqual(panel.decodes,['/scene/622288?v='+version]);
+  assert.equal(a.nextSceneCheck,due);
+  const restored=inspectorPanel(ctx,ctx.sceneURL(a));
+  await ctx.upgradeInspector(a,restored);
+  assert.equal(calls.length,2);
+  assert.deepEqual(restored.decodes,[]);
+});
+
+test('offline, standard and data saving expansions find new local scenes without a remote request',async()=>{
+  for(const mode of ['offline','standard','saving']){
+    const a=show('mal123',{pic:'',coverSource:'TMDB'}),{ctx,run}=await app([a]);
+    if(mode==='standard')run("coverMode='standard'");
+    ctx.window.navigator={onLine:mode!=='offline',connection:{saveData:mode==='saving'}};
+    const calls=[],version='abababababababab';
+    ctx.fetch=async url=>{
+      calls.push(url);
+      return {ok:true,json:()=>({sceneArt:{version},nextSceneCheck:Date.now()+3600000})};
+    };
+    await ctx.checkScene(a,true);
+    assert.deepEqual(calls,[]);
+    const panel=inspectorPanel(ctx,'/thumb/mal123');
+    await ctx.upgradeInspector(a,panel);
+    assert.deepEqual(calls,['/api/artwork/mal123']);
+    assert.deepEqual(panel.decodes,['/scene/mal123?v='+version]);
+    assert.equal(panel.swaps.length,1);
+  }
+});
+
+test('a late reviewed visual retains its frame and a late poster respects standard mode',async()=>{
+  const a=show('1',{keyArt:{version:'reviewed',frame:175,x:50,y:20}}),b=show('2');
+  const {ctx,run}=await app([a,b]);
+  ctx.window.navigator={connection:{saveData:true}};
+  ctx.fetch=async()=>({ok:true,json:()=>({cachedKeyArt:true,cachedOriginal:true})});
+  const panel=inspectorPanel(ctx,'/cover/1?bgm=1');
+  await ctx.upgradeInspector(a,panel);
+  assert.deepEqual(panel.decodes,['/keyart/1?v=reviewed&cached=1']);
+  assert.match(panel.scene.markup,/--frame:175cqh/);
+  const poster=inspectorPanel(ctx,'/cover/2?bgm=1');
+  await ctx.upgradeInspector(b,poster);
+  assert.deepEqual(poster.decodes,['/original/2?cached=1']);
+  run("coverMode='standard'");
+  const plain=inspectorPanel(ctx,'/cover/2?bgm=1');
+  await ctx.upgradeInspector(b,plain);
+  assert.deepEqual(plain.decodes,[]);
+});
+
+test('a bad cached file cannot hide a second usable local image',async()=>{
+  const a=show('1',{keyArt:{version:'reviewed',frame:150,x:50,y:20}}),{ctx}=await app([a]);
+  ctx.window.navigator={onLine:false};
+  const calls=[];
+  ctx.fetch=async url=>{
+    calls.push(url);
+    return {ok:true,json:()=>({cachedKeyArt:true,cachedOriginal:true,
+      sceneArt:{version:'30521b3e081f6d06'},nextSceneCheck:Date.now()+60000})};
+  };
+  const key='/keyart/1?v=reviewed&cached=1',collected='/scene/1?v=30521b3e081f6d06',poster='/original/1?cached=1';
+  for(const broken of [[key],[key,collected],[key,collected,poster]]){
+    const panel=inspectorPanel(ctx,'/cover/1?bgm=1');
+    panel.onDecode=url=>{if(broken.includes(url))throw Error('corrupt cached file')};
+    await ctx.upgradeInspector(a,panel,true);
+    assert.deepEqual(panel.decodes,[key,collected,poster].slice(0,broken.length+1));
+    assert.equal(panel.swaps.length,broken.length===3?0:1);
+  }
+  assert.deepEqual(calls,Array(3).fill('/api/artwork/1'));
+});
+
+test('a delayed local result cannot overwrite a newer scene or restore a cleared cache',async()=>{
+  const a=show('1'),{ctx}=await app([a]);
+  ctx.window.navigator={onLine:false};
+  const panel=inspectorPanel(ctx);
+  let finish,calls=0;
+  ctx.fetch=()=>{
+    calls++;
+    return new Promise(resolve=>{finish=()=>resolve({ok:true,json:()=>({
+      cachedOriginal:true,sceneArt:{version:'1234567890abcdef'},nextSceneCheck:Date.now()+60000
+    })})});
+  };
+  const first=ctx.upgradeInspector(a,panel),second=ctx.upgradeInspector(a,panel);
+  assert.equal(calls,1);
+  ctx.forgetScenes();
+  finish();
+  await Promise.all([first,second]);
+  assert.equal(a.sceneArt,undefined);
+  assert.equal(a.cachedOriginal,undefined);
+  const last=ctx.upgradeInspector(a,panel);
+  a.sceneArt={version:'9999999999999999'};
+  finish();
+  await last;
+  assert.deepEqual(panel.decodes,['/scene/1?v=9999999999999999']);
+  const during=inspectorPanel(ctx);
+  during.onDecode=()=>ctx.forgetScenes();
+  const check=ctx.upgradeInspector(a,during);
+  finish();
+  await check;
+  assert.equal(during.decodes.length,1);
+  assert.equal(during.swaps.length,0);
+});
+
+test('only a visible, low-resolution panel checks for background completion, with backoff',async()=>{
+  const a=show('622288'),{ctx}=await app([a]);
+  const panel=inspectorPanel(ctx,'/original/622288'),timers=new Map(),calls=[];
+  panel.dataset={id:a.id};
+  let visible=true;
+  panel.classList={contains:()=>visible};
+  ctx.document.querySelector=q=>q==='#inspector'?panel:null;
+  ctx.setTimeout=(fn,ms)=>{timers.set(fn,ms);return fn};
+  ctx.clearTimeout=fn=>timers.delete(fn);
+  ctx.fetch=async url=>{
+    calls.push(url);
+    return {ok:true,json:()=>calls.length<3?{cachedOriginal:true}:
+      {sceneArt:{version:'30521b3e081f6d06'},nextSceneCheck:Date.now()+60000}};
+  };
+  const tick=async ms=>{
+    assert.equal(timers.size,1);
+    const [[fn,delay]]=timers;
+    assert.equal(delay,ms);
+    timers.delete(fn);
+    await fn();
+  };
+  ctx.scheduleInspectorCheck();
+  ctx.document.hidden=true;
+  await tick(30000);
+  assert.deepEqual(calls,[]);
+  ctx.scheduleInspectorCheck();
+  assert.equal(timers.size,0);
+  ctx.document.hidden=false;
+  visible=false;
+  ctx.scheduleInspectorCheck();
+  assert.equal(timers.size,0);
+  visible=true;
+  ctx.scheduleInspectorCheck();
+  await tick(30000);
+  await tick(60000);
+  assert.deepEqual(panel.decodes,[]);
+  ctx.paintScene=(next,img)=>Object.assign(img,{naturalWidth:1200,naturalHeight:1200});
+  await tick(120000);
+  assert.deepEqual(calls,Array(3).fill('/api/artwork/622288'));
+  assert.deepEqual(panel.decodes,['/scene/622288?v=30521b3e081f6d06']);
+  assert.equal(timers.size,0);
+  panel.isConnected=false;
+  ctx.scheduleInspectorCheck();
+  assert.equal(timers.size,0);
+});
+
+test('nearly transparent scene layers fall back once without losing the weekly deadline',async()=>{
+  const due=Date.now()+604800000;
+  const a=show('536270',{cachedOriginal:true,nextSceneCheck:due,sceneArt:{version:'0123456789abcdef'}});
+  const {ctx}=await app([a]);
+  const pixels=new Uint8ClampedArray(24*24*4);
+  let samples=0,requests=0;
+  ctx.document.createElement=()=>({getContext:()=>({drawImage(){},getImageData(){
+    samples++;
+    return {data:pixels};
+  }})});
+  ctx.fetch=()=>{requests++;return Promise.resolve({ok:false})};
+  const url=ctx.sceneURL(a);
+  const image={dataset:{sceneArt:a.id},currentSrc:url,getAttribute:()=>url,closest:()=>null};
+  const panel={style:{setProperty(){}}};
+  // A full-size PNG with just a few opaque letters is still an empty panel.
+  for(let i=0;i<48;i++)pixels[i*4+3]=255;
+  ctx.paintScene(panel,image);
+  assert.match(panel.outerHTML,/\/original\/536270/);
+  assert.equal(a.sceneArt,undefined);
+  assert.equal(a.nextSceneCheck,due);
+  assert.doesNotMatch(ctx.inspectorArt(a),/\/scene\//);
+  await ctx.checkScene(a);
+  assert.equal(requests,0);
+  ctx.fetch=async()=>({ok:true,json:()=>({sceneArt:{version:'0123456789abcdef'},nextSceneCheck:due})});
+  await ctx.requestArtwork(a,'local');
+  assert.equal(a.sceneArt,undefined);
+  assert.equal(a.nextSceneCheck,due);
+  a.sceneArt={version:'aaaaaaaaaaaaaaaa'};
+  ctx.paintScene(panel,image);
+  assert.equal(samples,1);
+  assert.equal(a.sceneArt.version,'aaaaaaaaaaaaaaaa');
+  assert.match(panel.outerHTML,/\/scene\/536270\?v=aaaaaaaaaaaaaaaa/);
+  // Transparent margins around a complete illustration are fine.
+  for(let i=0;i<360;i++)pixels[i*4+3]=255;
+  image.currentSrc=ctx.sceneURL(a);
+  assert.equal(ctx.coverHue(image),188);
+  assert.equal(samples,2);
+  pixels.fill(0);
+  assert.equal(ctx.coverHue({dataset:{banner:a.id},currentSrc:'/art/536270.jpg'}),188);
+});
+
+test('the carousel only preloads its next visible, unpaused slide',async()=>{
+  const items=['1','2','3'].map(id=>show(id,{keyArt:{version:'rev'+id}}));
+  const {ctx,run}=await app(items);
+  run('year=2023;q=0;homepage()');
+  const requests=[];
+  ctx.Image=class{set src(url){requests.push(url)}};
+  let visible=false,reduced=false;
+  ctx.matchMedia=()=>({matches:reduced});
+  let loading=true;
+  const stage={isConnected:true,dataset:{},classList:{contains:()=>visible},querySelector:()=>loading};
+  const prepare=()=>ctx.prepareNextArtwork(stage);
+  prepare();
+  visible=true;reduced=true;prepare();
+  reduced=false;run('slidesPaused=true');prepare();
+  run('slidesPaused=false');ctx.document.hidden=true;prepare();
+  assert.deepEqual(requests,[]);
+  ctx.document.hidden=false;prepare();
+  assert.deepEqual(requests,[]);
+  loading=false;prepare();prepare();
+  assert.deepEqual(requests,['/keyart/2?v=rev2']);
+  run('hero=2');prepare();
+  assert.equal(requests.at(-1),'/keyart/1?v=rev1');
+});
+
+test('a short wide banner is only replaced after a sharper original loads',async()=>{
+  const {ctx}=await app([show('350',{banner:true})]);
+  const replacements=[];
+  const scene={closest:sel=>sel.includes('spotlight'),querySelector:()=>null,
+    append:image=>replacements.push(image),classList:{replace(){},contains:()=>true},style:{setProperty(){}}};
+  const banner={dataset:{banner:'350'},isConnected:true,closest:()=>scene,remove(){this.isConnected=false},
+    naturalWidth:3840,naturalHeight:2160,clientWidth:1400,clientHeight:650};
+  ctx.window.devicePixelRatio=1.5;
+  ctx.coverHue=()=>180;
+  ctx.Image=class{
+    constructor(){this.dataset={};this.classList={remove(){}};this.clientWidth=800;this.clientHeight=650}
+    remove(){this.removed=true}
+  };
+  ctx.checkBanner(banner);
+  assert.equal(replacements.length,0);
+  Object.assign(banner,{naturalWidth:1900,naturalHeight:400});
+  for(const [w,h] of [[400,560],[1400,2000]]){
+    ctx.checkBanner(banner);
+    const candidate=replacements.at(-1);
+    assert.equal(candidate.src,'/original/350');
+    assert.ok(banner.isConnected);
+    Object.assign(candidate,{naturalWidth:w,naturalHeight:h});
+    candidate.onload();
+    assert.equal(banner.isConnected,w===400);
+    assert.equal(!!candidate.removed,w===400);
+  }
+});
+
+test('an empty historical quarter never borrows a billboard from another season',async()=>{
+  const year=new Date().getFullYear()-1;
+  const {ctx,run}=await app([show('567896',{year,q:2,date:year+'-07-01',banner:true})]);
+  run('year=currentYear-1;q=1');
+  const home=ctx.homepage();
+  assert.equal(ctx.feature(),'');
+  assert.doesNotMatch(home,/\/art\/567896\.jpg/);
+});
+
+test('resizing a banner after a cache miss does not repeatedly request the same artwork',async()=>{
+  const a=show('130',{banner:true,cachedOriginal:true});
+  const {ctx}=await app([a]);
+  const candidates=[];
+  ctx.Image=class{ remove(){this.removed=true} };
+  ctx.window.navigator={connection:{saveData:true}};
+  const scene={closest:s=>s.includes('spotlight'),querySelector:()=>null,append:i=>candidates.push(i)};
+  const banner={dataset:{banner:a.id},closest:()=>scene,naturalWidth:1900,naturalHeight:400,clientWidth:1500,clientHeight:700};
+  ctx.checkBanner(banner);
+  assert.equal(candidates[0].src,'/original/130?cached=1');
+  candidates[0].onerror();
+  assert.equal(a.cachedOriginal,undefined);
+  ctx.checkBanner(banner);
+  assert.equal(candidates.length,1);
+  ctx.window.navigator.connection.saveData=false;
+  ctx.checkBanner(banner);
+  assert.equal(candidates[1].src,'/original/130');
+  candidates[1].onerror();
+  ctx.checkBanner(banner);
+  assert.equal(candidates.length,2);
+});
+
+test('shelf cards keep a full detail link and use local art only for works with a banner',async()=>{
+  const banner=show('1',{banner:true,aid:'42'}),plain=show('2',{cachedThumb:true});
+  const {ctx}=await app([banner,plain]);
+  const card=ctx.filmCard(banner,'picked');
+  assert.match(card,/href="\/anime\/42"/);
+  assert.match(card,/data-do="inspect"/);
+  assert.match(card,/aria-expanded="false"/);
+  assert.match(card,/\/art\/1\.jpg/);
+  const poster=ctx.filmCard(plain,'picked');
+  assert.match(poster,/href="\/anime\/bgm-2"/);
+  assert.doesNotMatch(poster,/\/art\//);
+  assert.match(poster,/\/(?:thumb|cover)\/2\b/);
+  const row=ctx.strip('季度精选',[banner,plain],'picked');
+  assert.equal((row.match(/data-banner=/g)||[]).length,1);
+  assert.equal((row.match(/<h3 class="filmTitle/g)||[]).length,2);
+});
+
+test('only reviewed cached key art replaces a landscape tile, never a chart poster',async()=>{
+  const a=show('106207',{score:8.4,keyArt:{x:50,y:34,frame:193,version:'fresh',shelfOnly:true,cached:true}});
+  const {ctx,run}=await app([a]);
+  for(const [tile,cached,unavailable] of [[false,true,false],[true,false,false],[true,true,true]]){
+    Object.assign(a.keyArt,{tile,cached,unavailable});
+    assert.doesNotMatch(ctx.filmCard(a,'gems'),/\/keyart\//);
+    assert.match(ctx.filmCard(a,'gems'),/\/cover\/106207/);
+  }
+  Object.assign(a.keyArt,{tile:true,unavailable:false,crop:[10,19,23,56]});
+  const card=ctx.filmCard(a,'gems');
+  assert.match(card,/data-pending-src="\/keyart\/106207\?v=fresh&amp;cached=1"/);
+  assert.match(card,/--portion-x:0\.23;--portion-y:0\.56/);
+  assert.doesNotMatch(card,/data-cover=|data-banner=/);
+  assert.match(ctx.tileImage(a,true),/class="slideImage".*src="\/keyart\/106207\?v=fresh&amp;cached=1"/);
+  assert.doesNotMatch(ctx.filmCard(a,'annual'),/data-tile-art/);
+  assert.match(ctx.filmCard(a,'annual'),/data-cover="106207"/);
+  run("coverMode='standard'");
+  a.banner=true;
+  assert.match(ctx.filmCard(a,'picked'),/data-banner="106207"/);
+});
+
+test('a stale tile cache uses the framed main poster without disabling a future billboard download',async()=>{
+  const a=show('173849',{keyArt:{tile:true,cached:true,version:'v1',x:50,y:38}});
+  const {ctx,events}=await app([a]);
+  const frame={querySelectorAll:()=>[]};
+  const image={isConnected:true,dataset:{tileArt:a.id},getAttribute:()=>'/keyart/173849?v=v1&cached=1',
+    matches:q=>q==='img',closest:q=>q.includes('.poster')?frame:null};
+  for(const fn of events.error)fn({target:image});
+  assert.match(frame.innerHTML,/data-cover="173849"/);
+  assert.equal(a.keyArt.cached,false);
+  assert.equal(ctx.keyArtURL(a),'/keyart/173849?v=v1');
+  for(const [id,position] of [['93739',7],['106207',74],['173849',0]]){
+    assert.ok(ctx.filmCard(show(id),'gems').includes('--tile-crop:'+position+'%;'));
+  }
+});
+
+test('only the home billboard decorates particles, while every title keeps the season together',async()=>{
+  const {ctx}=await app();
+  for(const item of [show('568244',{title:'药屋少女的呢喃 第三季'}),show('137',{title:'远方的星空 第三季'})]){
+    assert.match(ctx.masthead(item),/<small>的<\/small>.+ <em>第三季<\/em>/);
+    for(const title of [ctx.filmTitle(item),ctx.filmTitle(item,'h2',true),ctx.filmTitle(item,'h3')]){
+      assert.ok(title.includes(item.title.replace('第三季','<em>第三季</em>')));
+      assert.doesNotMatch(title,/<small>/);
+    }
+  }
+});
+
+test('wide covers position the six sample compositions independently of the billboard',async()=>{
+  const {ctx}=await app();
+  for(const [id,focus] of [['471578',62],['486347',5],['454684',48],['473497',61],['491915',53],['508588',38]]){
+    const html=ctx.filmCard(show(id),'picked');
+    assert.ok(html.includes('--tile-crop:'+focus+'%'));
+    assert.ok(!html.includes('--crop:'+focus+'%'));
+    assert.match(html,/<div class="poster">.*<h3 class="filmTitle/s);
+  }
+  const title=ctx.filmTitle(show('1',{title:'测试 第二&第三赛段'}));
+  assert.match(title,/测试<br><em>第二&amp;第三赛段<\/em>/);
+  assert.match(ctx.filmTitle(show('2',{title:'测试 最终季 完结篇 后篇'})),/测试<br><em>最终季 完结篇 后篇<\/em>/);
+  assert.match(ctx.filmTitle(show('3',{title:'测试 最终章 第4话'})),/测试<br><em>最终章 第4话<\/em>/);
+  assert.doesNotMatch(ctx.filmTitle(show('4',{title:'最后的学前篇'})),/<em>/);
+});
+
+test('reviewed positions reach every shelf and the small slide preview, including zero and non-Bangumi IDs',async()=>{
+  const {ctx,run}=await app([show('899'),show('tmdbtv-286359')]);
+  const presets=run('Object.entries(posterCrops)');
+  for(const [id,y] of presets){
+    assert.match(id,/^[a-zA-Z0-9-]+$/);
+    assert.ok(Number.isInteger(y)&&y>=0&&y<=100,id);
+  }
+  run('heroItems=all');
+  for(const a of run('heroItems')){
+    const crop='--tile-crop:'+run('tileFocus["'+a.id+'"]')+'%;';
+    assert.ok(ctx.feature().includes('data-id="'+a.id+'" data-letter="block" style="'+crop));
+    for(const rail of ['picked','library','schedule','movies','atlas','gems','classics','myScores']){
+      assert.ok(ctx.filmCard(a,rail).includes(crop),rail);
+    }
+  }
+  assert.match(ctx.feature(),/--tile-crop:0%;/);
+});
+
+test('automatic wide crops follow high-contrast detail and keep it clear of the caption',async()=>{
+  const {ctx}=await app();
+  const w=80,h=116,span=Math.round(w*9/16);
+  const pixels=new Uint8ClampedArray(w*h*4);
+  assert.equal(ctx.chooseCrop(pixels,w,span),50);
+  assert.equal(ctx.chooseCrop(pixels,w,h),22);
+  for(const center of [23,47,74]){
+    pixels.fill(0);
+    for(let y=center-4;y<=center+4;y++)for(let x=30;x<50;x+=2){
+      pixels.set([230,192,176,255],4*(w*y+x));
+    }
+    const top=ctx.chooseCrop(pixels,w,h)*(h-span)/100;
+    assert.ok(center-top>span*.25&&center-top<span*.6);
+  }
+});
+
+test('only local shelf images taller than the frame without a curated position need sampling',async()=>{
+  const {ctx}=await app();
+  let samples=0;
+  ctx.location={origin:'http://local'};
+  ctx.document.createElement=()=>({getContext:()=>({drawImage(){samples++},getImageData:()=>({data:new Uint8ClampedArray(80*120*4)})})});
+  const tile={dataset:{id:'111'},style:{setProperty(k,v){this[k]=v}},closest:()=>null};
+  const image={dataset:{},closest:()=>tile,currentSrc:'http://local/thumb/111',naturalWidth:400,naturalHeight:600};
+  ctx.framePoster(image);
+  assert.equal(tile.style['--tile-crop'],'22%');
+  ctx.framePoster({...image,currentSrc:'http://local/cover/111'});
+  tile.dataset.id='112';
+  ctx.framePoster({...image,currentSrc:'https://external.test/cover'});
+  ctx.framePoster({...image,naturalWidth:1200});
+  ctx.framePoster({...image,currentSrc:'http://local/art/112.jpg'});
+  ctx.framePoster({...image,dataset:{banner:'112'}});
+  ctx.framePoster({...image,dataset:{tileArt:'112'}});
+  assert.equal(samples,1);
+  ctx.framePoster({...image,naturalWidth:850});
+  assert.equal(samples,2);
+  tile.dataset.id='486347';
+  ctx.framePoster(image);
+  tile.dataset.id='113';
+  tile.closest=()=>({});
+  ctx.framePoster(image);
+  assert.equal(samples,2);
+});
+
+test('the best available poster frames all copies, even when a thumbnail finishes last',async()=>{
+  const {ctx,run}=await app([show('111')]);
+  ctx.location={origin:'http://local'};
+  let samples=0;
+  ctx.chooseCrop=()=>++samples===1?9:67;
+  ctx.document.createElement=()=>({getContext:()=>({drawImage(){},getImageData:()=>({data:[]})})});
+  const tile=()=>({dataset:{id:'111'},style:{setProperty(k,v){this[k]=v}},closest:()=>null});
+  const first=tile(),second=tile(),scene=tile(),old=tile(),rank=tile();
+  old.closest=()=>old;
+  rank.closest=()=>rank;
+  ctx.document.querySelectorAll=selector=>selector.startsWith('.scene')?[scene,old]:[first,second,rank];
+  const image={dataset:{cover:'111'},closest:()=>first,currentSrc:'http://local/thumb/111',naturalWidth:120,naturalHeight:180};
+  ctx.framePoster(image);
+  assert.equal(first.style['--tile-crop'],'9%');
+  ctx.framePoster({...image,currentSrc:'http://local/cover/111',naturalWidth:400,naturalHeight:600,closest:()=>second});
+  ctx.framePoster(image);
+  for(const copy of [first,second])assert.equal(copy.style['--tile-crop'],'67%');
+  assert.equal(scene.style['--crop'],'67%');
+  assert.equal(rank.style['--tile-crop'],undefined);
+  assert.equal(old.style['--crop'],undefined);
+  assert.match(run('artDirection(index[111])'),/--tile-crop:67%;/);
+  assert.equal(samples,2);
+});
+
+test('Bangumi ratings link the correct numeric subject and keep personal scores separate',async()=>{
+  const a=show('112',{title:'夏 & "风"',score:7.5,votes:7785});
+  const {ctx}=await app([a],{112:{status:'watch',progress:7,score:9}});
+  for(const html of [ctx.detailView(a),ctx.previewBody(a),ctx.heroInfo(a)]){
+    assert.match(html,/href="https:\/\/bgm.tv\/subject\/112" target="_blank" rel="noopener noreferrer"/);
+    assert.match(html,/夏 &amp; &quot;风&quot;/);
+    assert.match(html,/7\.5/);
+  }
+  assert.match(ctx.previewBody(a),/我评 9/);
+  assert.match(ctx.sourceRating(a),/7,785 人评分/);
+  assert.match(ctx.sourceRating(show('2',{votes:0})),/暂无评分/);
+  assert.doesNotMatch(ctx.previewBody(show('mal123')),/bgm\.tv\/subject\//);
+});
+
+test('watch controls cover unseen, complete, unnumbered and long-running shows',async()=>{
+  const {ctx}=await app([],{1:{status:'watch',progress:24},2:{status:'done',progress:12}});
+  const long=ctx.progressPanel(show('1',{eps:75}));
+  assert.match(long,/value="24" selected>25 – 48 集/);
+  assert.match(long,/看完第 25 集/);
+  assert.equal((long.match(/data-do="watchedTo"/g)||[]).length,24);
+  assert.doesNotMatch(ctx.progressPanel(show('2')),/data-do="advance"/);
+  assert.match(ctx.progressPanel(show('3',{eps:1})),/看过了/);
+  const unknown=ctx.progressPanel(show('4',{eps:0}));
+  assert.match(unknown,/看完第 1 集/);
+  assert.doesNotMatch(unknown,/episodeNumbers|NaN|Infinity/);
+  assert.match(unknown,/data-do="edit"/);
+});
+
+test('result batches keep film years in order, no redundant short-list footer',async()=>{
+  const {ctx,run}=await app();
+  run("page='movies'");
+  const groups=ctx.resultGroups([show('1'),show('2'),show('3',{date:'2021-12-02'})]);
+  assert.deepEqual(Array.from(groups,([year,items])=>[year,items.length]),[['2023',2],['2021',1]]);
+  assert.equal(ctx.resultEnd(18,18),'');
+  assert.match(ctx.resultEnd(60,78),/再显示 18 部/);
+  assert.doesNotMatch(ctx.resultEnd(78,78),/data-do="more"/);
+  assert.match(ctx.resultEnd(78,78),/回到顶部/);
+});
+
+test('the outgoing list cannot consume the next batch of a new filter',async()=>{
+  const items=Array.from({length:60},(_,i)=>show(String(i+1)));
+  const {ctx,run}=await app(items);
+  run("page='browse';visible=all;limit=30");
+  const end={parentElement:{inert:true}};
+  ctx.document.querySelector=selector=>selector==='.resultEnd'?end:null;
+  ctx.appendResults();
+  assert.equal(run('limit'),30);
+  assert.equal((ctx.results().match(/data-meta=/g)||[]).length,30);
+});
+
+test('a dialog keeps its last frame through exit and a quick reopen prevents stale cleanup',async()=>{
+  const {ctx}=await app();
+  let release,disposed=0;
+  const dispose=()=>disposed++;
+  const dialog={open:false,getAnimations:()=>[{
+    transitionProperty:'display',finished:new Promise(resolve=>{release=resolve})
+  }]};
+  ctx.afterDialogClose(dialog,dispose);
+  assert.equal(disposed,0);
+  dialog.open=true;
+  release();
+  await Promise.resolve();
+  assert.equal(disposed,0);
+  dialog.open=false;
+  ctx.afterDialogClose(dialog,dispose);
+  release();
+  await Promise.resolve();
+  assert.equal(disposed,1);
+  ctx.afterDialogClose({open:false},dispose);
+  assert.equal(disposed,2);
+});
+
+test('title and synopsis are escaped in shelf artwork and hero copy',async()=>{
+  const item=show('1',{title:'夏「"」 & <海> 第二季',summary:'旅途 <开始> & 归来\n[简介原文]\n另一版本'});
+  const {ctx}=await app([item]);
+  const card=ctx.filmCard(item,'picked'),hero=ctx.heroInfo(item);
+  for(const html of [card,hero]){
+    assert.match(html,/夏「&quot;」 &amp; &lt;海&gt;/);
+    assert.match(html,/第二季/);
+    assert.doesNotMatch(html,/<海>/);
+  }
+  assert.match(hero,/旅途 &lt;开始&gt; &amp; 归来/);
+  assert.doesNotMatch(hero,/<开始>|另一版本/);
+});
+
+test('the shelf and inline actions follow saved progress, including shows without a known total',async()=>{
+  const item=show('1'),unknown=show('2',{eps:0}),done=show('3'),newShow=show('4');
+  const {ctx}=await app([item,unknown,done,newShow],{
+    1:{status:'watch',progress:4,score:9},2:{status:'watch',progress:2},3:{status:'done',progress:12}
+  });
+  const card=ctx.filmCard(item,'library');
+  assert.match(card,/data-do="resume"/);
+  assert.match(card,/下一集 · 第 5 集/);
+  assert.equal(ctx.nextEpisode(unknown),'下一集 · 第 3 集');
+  assert.equal(ctx.nextEpisode(done),'');
+  assert.equal(ctx.nextEpisode({...item,eps:4}),'已追完');
+  assert.equal(ctx.nextEpisode({...item,eps:1}),'');
+  assert.match(card,/4\s*\/\s*12\s*集/);
+  assert.match(card,/data-do="advance"/);
+  assert.match(ctx.filmCard(item,'myScores'),/我评 9/);
+  const waiting=ctx.filmCard(unknown,'library');
+  assert.match(waiting,/data-do="advance"/);
+  assert.doesNotMatch(waiting,/NaN|Infinity|\/\s*0\s*集/);
+  assert.doesNotMatch(ctx.filmCard(done,'picked'),/data-do="advance"/);
+  assert.match(ctx.filmActions(newShow),/data-do="follow"/);
+  const actions=ctx.filmActions(item);
+  for(const name of ['edit','mark','rate','downloads'])assert.ok(actions.includes('data-do="'+name+'"'),name);
+});
+
+test('annual picks use only loaded, sufficiently rated titles from the selected year',async()=>{
+  const {ctx,run}=await app([
+    show('1',{score:7.3,votes:30}),show('2',{score:9.5,votes:29}),show('3',{score:8.1}),
+    show('4',{score:8.1,votes:201}),show('5',{score:9.2,year:2022}),show('6',{score:6.9}),show('7')
+  ]);
+  run('year=2023');
+  const html=ctx.annualChart();
+  assert.match(html,/2023 年 · 仅统计已载入评分/);
+  assert.deepEqual(Array.from(html.matchAll(/data-meta="(\d+)"/g),m=>m[1]),['4','3','1']);
+  assert.match(html,/第 1 名，番剧 4，8.1 分/);
+  run('year=2022');
+  assert.equal(ctx.annualChart(),'');
+});
+
+test('completed recommendations rotate without unverified dates or invented scores',async()=>{
+  const ended=Array.from({length:16},(_,i)=>show(String(i),{score:7+i/10,end:'2023-03-21'}));
+  const {ctx,run}=await app([...ended,show('17',{score:10}),show('18',{end:'2999-01-01',score:10}),
+    show('19',{end:'2022-12-01',score:10}),show('20',{end:'2023-01-05',score:10,type:'剧场版'})]);
+  assert.match(ctx.gems(),/完结佳作/);
+  const first=Array.from(ctx.gemBatch(),x=>x.id);
+  run('gemsOffset=8');
+  const second=Array.from(ctx.gemBatch(),x=>x.id);
+  assert.deepEqual([...first,...second],ended.map(x=>x.id).reverse());
+  const short=await app(ended.slice(0,9));
+  assert.match(short.ctx.gems(),/换一批/);
+  const page=Array.from(short.ctx.gemBatch(),a=>a.id);
+  short.run('gemsOffset+=gemsPool.size');
+  assert.equal(page.length,4);
+  assert.ok(short.ctx.gemBatch().every(a=>!page.includes(a.id)));
+  const offline=await app([show('1',{end:'2023-03-01'}),show('2',{end:''})]);
+  const html=offline.ctx.gems();
+  assert.match(html,/完结补番/);
+  assert.doesNotMatch(html,/完结佳作|换一批|data-meta="2"/);
+});
+
+test('studio links match entire credits and co-productions, escape markup and survive URL navigation',async()=>{
+  const items=[show('1',{studio:'J.C. Staff / j.c.staff co., ltd.'}),show('2',{studio:'j.c.staff / OLM, inc.'}),
+    show('3',{studio:'J.C. Staff Extra'}),show('4',{studio:'A & B "<test>"'})];
+  const {ctx,run}=await app(items);
+  assert.equal(ctx.studios(items[0]).size,1);
+  assert.equal(ctx.studios(items[1]).size,2);
+  assert.match(ctx.studioLinks(items[3]),/A &amp; B &quot;&lt;test&gt;&quot;/);
+  run("page='browse';browseStudio='J.C. Staff'");
+  assert.deepEqual(Array.from(ctx.list(),a=>a.id).sort(),['1','2']);
+  assert.equal(new URL(ctx.url(),'http://localhost').searchParams.get('studio'),'J.C. Staff');
+  assert.equal(ctx.routeState().browseStudio,'J.C. Staff');
+  run('reset()');
+  assert.equal(ctx.list().length,4);
+  assert.equal(ctx.url(),'/browse');
+});
+
+test('recommendations deduplicate official links, prefer them and distinguish genre matches',async()=>{
+  const item=show('1',{tags:['冒险','奇幻'],related:['1','2','99']});
+  const {ctx,run}=await app([item,show('2',{tags:['奇幻']}),show('3',{tags:['冒险','奇幻']}),show('4',{tags:['运动']})]);
+  run("detailParts.set('1',{subjects:['2']})");
+  assert.deepEqual(Array.from(ctx.recommendations(item),a=>a.id),['2','3']);
+  const links=Array.from(ctx.shelfRecommendations(item).matchAll(/<a [^>]*data-v="(\d+)"[^>]*>([\s\S]*?)<\/a>/g));
+  const labels=Object.fromEntries(links.map(([,id,body])=>[id,body]));
+  assert.match(labels['2'],/关联作品/);
+  assert.match(labels['3'],/冒险|奇幻/);
+  assert.doesNotMatch(labels['3'],/关联作品/);
+});
+
+test('the amber default and all previous palettes restore the selected color',async()=>{
+  const {ctx}=await app();
+  ctx.document.documentElement={dataset:{},hasAttribute:()=>false};
+  ctx.getComputedStyle=()=>({backgroundColor:'#141414'});
+  ctx.cacheProgress=()=>{};
+  let html;
+  ctx.popup=(_,body)=>{html=body};
+  for(const theme of [null,'mint','sky','sakura','cinema','amber']){
+    if(theme)ctx.setPalette(theme);
+    ctx.settings();
+    const active=html.match(/<input[^>]+\bchecked\b[^>]*>/g)||[];
+    assert.equal(active.length,1);
+    assert.ok(active[0].includes('value="'+(theme||'amber')+'"'));
+  }
+});
+
+test('movies stay in the home and schedule views without a dedicated top navigation item',async()=>{
+  const {ctx,run}=await app([show('1'),show('2',{banner:true}),show('3',{type:'剧场版'}),
+    show('4',{type:'剧场版',q:1,date:'2023-04-08',banner:true})]);
+  run('year=2023;q=0');
+  assert.equal(run('Object.hasOwn(names,"movies")'),false);
+  const home=ctx.homepage();
+  function ids(key){
+    const row=home.split('data-strip="'+key+'"')[1]?.split('data-strip=')[0]||'';
+    return Array.from(row.matchAll(/data-meta="([^"]+)"/g),m=>m[1]).sort();
+  }
+  assert.deepEqual(ids('picked'),['1','2','3']);
+  assert.deepEqual(ids('movies'),['3']);
+  assert.doesNotMatch(home,/\/art\/4\.jpg/);
+  assert.match(ctx.schedule(),/data-do="nav" data-v="movies"/);
+});
+
+test('a supplemental studio and descriptive tags appear without duplicate date or format labels',async()=>{
+  const item=show('1',{score:7.5});
+  const {ctx,run}=await app([item]);
+  run(`detailParts.set('1',{subject:{staff:[['动画制作','Studio A']],
+       tags:['2023年1月','奇幻','TV','2023','Studio A','冒险']}})`);
+  assert.equal(ctx.studioName(item),'Studio A');
+  assert.deepEqual(Array.from(ctx.displayTags(item)),['奇幻','冒险']);
+  assert.match(ctx.cardFacts(item),/Studio A/);
+  assert.match(ctx.heroInfo(item),/奇幻[\s\S]*冒险/);
+  assert.deepEqual(item.tags,[]);
+});
+
+test('IME commits are searched once even when the final input is still composing',async()=>{
+  const {ctx,run,input,inputEvents}=await app([show('975',{title:'航海王',aliases:['海贼王']})]);
+  const renders=[];
+  ctx.render=()=>renders.push(run('query'));
+  ctx.closePopups=ctx.window.scrollTo=()=>{};
+  ctx.history.pushState=ctx.history.replaceState=()=>{};
+  inputEvents.compositionstart();
+  input.value='haizei';inputEvents.input({isComposing:true});
+  input.value='海贼王';inputEvents.input({isComposing:true});
+  inputEvents.keydown({key:'Enter',keyCode:229});
+  assert.equal(run('page'),'home');
+  inputEvents.compositionend();
+  inputEvents.input({isComposing:false});
+  inputEvents.keydown({key:'Enter'});
+  assert.deepEqual(renders,['海贼王']);
+  assert.equal(run('page'),'browse');
+  assert.equal(ctx.list()[0].id,'975');
+  input.value='航海王';inputEvents.keydown({key:'Enter'});
+  input.value='';inputEvents.input({});
+  assert.deepEqual(renders,['海贼王','航海王','']);
+});
+
+test('the first route can neither erase a pending IME selection nor show false zero results',async()=>{
+  const {ctx,run,input,inputEvents}=await app();
+  run("catalogReady=false;query='old';page='browse'");
+  inputEvents.compositionstart();
+  input.value='haizei';
+  inputEvents.input({isComposing:true});
+  ctx.syncSearchInput();
+  assert.equal(input.value,'haizei');
+  input.value='海贼王';inputEvents.compositionend();
+  assert.equal(run('query'),'old');
+  assert.match(run("$('#catalogLoading').textContent"),/载入番剧库/);
+  ctx.window.scrollTo=ctx.render=()=>{};
+  run('catalogReady=true;searchCatalog()');
+  assert.equal(run('query'),'海贼王');
+});
+
+test('search ranks a whole title or alias before partial hits and respects explicit sorting',async()=>{
+  const {ctx,run}=await app([
+    show('1',{title:'海贼王女',votes:9999,score:9}),
+    show('2',{title:'航海王',jp:'ONE PIECE',aliases:['海贼王'],votes:5,score:7}),
+    show('3',{title:'孤独摇滚！',score:5}),
+    show('4',{title:'剧场总集篇孤独摇滚！ Re:',votes:9999,score:9})
+  ]);
+  const ids=value=>{run('page="browse";query='+JSON.stringify(value));return Array.from(ctx.list(),a=>a.id)};
+  assert.deepEqual(ids('海贼王'),['2','1']);
+  assert.deepEqual(ids(' ＯＮＥｐｉｅｃｅ '),['2']);
+  assert.deepEqual(ids('孤独摇滚'),['3','4']);
+  run('sort="score"');
+  assert.deepEqual(ids('海贼王'),['1','2']);
+  ctx.syncNames(run('index[2]'),{title:'航海王',aliases:['草帽团']});
+  assert.deepEqual(ids('草帽团'),['2']);
+});
+
+test('season numbers, punctuation and separated keywords match within one name',async()=>{
+  const {ctx,run}=await app([
+    show('1',{title:'排球少年 乌野高校 VS 白鸟泽学园高校',aliases:['排球少年 第三季']}),
+    show('2',{title:'虫师 续章 第2部分',roman:'Mushishi Zoku Shou'}),
+    show('3',{title:'JOJO的奇妙冒险 黄金之风'}),
+    show('4',{title:'轻音少女',aliases:['K-ON!']}),
+    show('5',{title:'轻音少女 第二季',aliases:['K-ON!!']}),
+    show('6',{title:'其他',roman:'Kono sekai'})
+  ]);
+  for(const [id,values] of [['1',['排球少年第三季','排球少年第３季','排球少年3','排球少年 S3']],
+    ['2',['虫师续章','虫师续章第二部分','mushishizokushou']],['3',['jojo  黄金之风','黄金之风 jojo']]]){
+    for(const value of values){
+      run('query='+JSON.stringify(value));
+      assert.deepEqual(Array.from(ctx.list(),a=>a.id),[id],value);
+    }
+  }
+  run('query="k-on!!"');
+  assert.deepEqual(Array.from(ctx.list(),a=>a.id),['5','4']);
+  run('query="虫师 Zoku"');
+  assert.equal(ctx.list().length,0);
+});
+
+test('empty filtered searches can drop the filters while keeping the query',async()=>{
+  const {ctx,run}=await app([show('1',{title:'乒乓'})]);
+  run('page="browse";query="乒乓";type="OVA";visible=list()');
+  assert.match(ctx.results(),/data-do="resetBrowse".*在全部番剧中搜索/);
+  assert.match(ctx.browseHeading(),/aria-expanded="false"/);
+  ctx.reset();
+  assert.equal(run('query'),'乒乓');
+  assert.equal(ctx.list().length,1);
+  run('query="不存在";visible=list()');
+  assert.match(ctx.results(),/data-do="clearSearch".*清空搜索/);
+});
+
+test('catalog search combines an alias with every selected tag and preserves both tags in the URL',async()=>{
+  const {ctx,run}=await app([
+    show('1',{aliases:['Alias'],tags:['奇幻','冒险']}),
+    show('2',{aliases:['Alias'],tags:['奇幻']}),
+    show('3',{tags:['奇幻','冒险']})
+  ]);
+  run('page="browse";query="alias";selectedTags=["奇幻","冒险"]');
+  assert.deepEqual(Array.from(ctx.list(),a=>a.id),['1']);
+  const params=new URL(ctx.url(),'http://localhost').searchParams;
+  assert.deepEqual(params.getAll('tag'),['奇幻','冒险']);
+  assert.equal(params.get('q'),'alias');
+});
+
+test('the editor restores status, ten-point rating, date and escaped notes without changing the saved record',async()=>{
+  const item=show('17',{eps:24});
+  const {ctx}=await app([item]);
+  const saved=Object.freeze({status:'watch',progress:7,score:8,date:'2026-07-09',note:'<夏> & </textarea>'});
+  const html=ctx.recordFields(item,saved);
+  assert.equal(html.match(/name="status"/g).length,3);
+  assert.match(html,/name="status" value="watch" checked/);
+  assert.match(html,/name="progress"[^>]+max="24" value="7"/);
+  assert.equal(html.match(/name="score"/g).length,10);
+  assert.match(html,/name="score" value="8"[^>]+checked/);
+  assert.match(html,/name="date"[^>]+value="2026-07-09"/);
+  assert.match(html,/&lt;夏&gt; &amp; &lt;\/textarea&gt;/);
+  const blank=ctx.recordFields(item,{});
+  assert.match(blank,/name="status" value="wish" checked/);
+  assert.doesNotMatch(blank,/name="score"[^>]+checked/);
+  assert.match(blank,/未评分/);
+});
+
+test('editor progress fills a known total, permits corrections, and leaves unknown totals editable',async()=>{
+  const item=show('17'),unlisted=show('18',{eps:0});
+  const {ctx}=await app([item,unlisted]);
+  const elements={status:{value:'done'},progress:{value:3}};
+  const form={dataset:{id:item.id},elements};
+  const fields={};
+  ctx.document.querySelector=q=>fields[q]??={classList:{toggle(){}},style:{setProperty(k,v){this[k]=v}}};
+  ctx.syncProgress(form,item);
+  assert.equal(elements.progress.value,12);
+  assert.equal(fields['.stepper'].style['--watched'],1);
+  assert.equal(fields['.stepper [data-v="1"]'].disabled,true);
+  elements.progress.value=11;
+  ctx.editProgress(form);
+  assert.equal(fields['.stepper'].style['--watched'],11/12);
+  assert.equal(elements.status.value,'watch');
+  assert.equal(fields['.stepper [data-v="1"]'].disabled,false);
+  form.dataset.id=unlisted.id;
+  elements.status.value='done';
+  ctx.editProgress(form);
+  assert.equal(elements.progress.value,11);
+  assert.equal(elements.progress.max,99999);
+  assert.equal(elements.status.value,'done');
+});
+
+test('work info merges related titles and excludes the current, duplicate and unavailable items',async()=>{
+  const item=show('17',{related:['18','19','17'],title:'测试 & 记录',jp:'测试 & 记录'});
+  const {ctx,run}=await app([item,show('18'),show('19')]);
+  run("detailParts.set('17',{subjects:['19','20']})");
+  assert.deepEqual(Array.from(ctx.relatedWorks(item),a=>a.id),['19','18']);
+  assert.equal(ctx.workDetails(item).match(/data-do="open"/g).length,2);
+  const info=ctx.workIdentity(item);
+  assert.match(info,/测试 &amp; 记录/);
+  assert.doesNotMatch(info,/<p>/);
+});

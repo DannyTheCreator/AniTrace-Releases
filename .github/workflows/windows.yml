@@ -1,0 +1,91 @@
+name: 放課後 · 测试与构建
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: python -B tests/check.py
+      - name: Check source distribution manifest
+        run: python -B -c "import prepare_release as release; release.check_git_files()"
+      - run: git diff --exit-code
+
+  windows:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Install build dependencies
+        run: |
+          python -m venv .build-env
+          .\.build-env\Scripts\python.exe -m pip install -r requirements-build.txt
+      - name: Package desktop application
+        run: .\.build-env\Scripts\python.exe -B -X utf8 build_windows.py
+      - name: Check version and test isolated desktop profile
+        run: |
+          $exe = Get-Item .\dist\放課後-*-win-x64.exe -ErrorAction Stop
+          if ($exe.Count -ne 1 -or $exe.VersionInfo.ProductName -cne '放課後') {
+            throw 'Unexpected Windows package or product name'
+          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$($exe.VersionInfo.ProductVersion)") {
+            throw 'Tag and packaged version do not match'
+          }
+          $test = Start-Process -FilePath $exe.FullName -ArgumentList '--self-test' -WindowStyle Hidden -Wait -PassThru
+          if ($test.ExitCode -ne 0) { throw "Desktop test failed ($($test.ExitCode))" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: 放課後-windows-x64
+          if-no-files-found: error
+          path: |
+            dist/放課後-*-win-x64.exe
+            dist/放課後-*-win-x64.zip
+            dist/SHA256SUMS.txt
+
+  draft:
+    needs: windows
+    # The public mirror uses the already verified EXE, ZIP and checksum file.
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository != 'DannyTheCreator/AniTrace-Releases'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: 放課後-windows-x64
+      - name: Create an unpublished GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "放課後 $GITHUB_REF_NAME" \
+            --notes "Windows 10 / 11 x64。下载 EXE 后双击即可使用，无需安装 Python。ZIP 附有说明和许可，解压后运行。首次使用按需加载图片，可在设置里开启预加载。程序未签名，请对照 SHA256SUMS.txt 核验文件。更新前请先导出收藏备份。" \
+            放課後-*-win-x64.exe 放課後-*-win-x64.zip SHA256SUMS.txt

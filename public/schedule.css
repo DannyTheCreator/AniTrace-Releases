@@ -1,0 +1,146 @@
+/* The seven day buttons line up with the columns on wide screens. */
+.scheduleTop{margin-bottom:18px}
+.scheduleTop>.plain{margin-left:auto;color:var(--sub);gap:6px}
+.scheduleTop>.plain:hover,.airTools .plain:hover{color:var(--accent)}
+.airTools{display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px;margin-bottom:16px}
+.airTools .seg button:hover{color:var(--text)}
+.airSummary{display:flex;align-items:center;gap:10px;flex:1 0 auto;font-variant-numeric:tabular-nums}
+.airTools .plain,.airTools [role=status]{font-size:13px}
+.airTools [role=status]{margin-left:auto;color:var(--dim)}
+.airDays,.airWeek{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+.airDays{
+  position:sticky;top:var(--head);z-index:3;background:var(--bg);padding-block:5px;
+  border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums;
+}
+.airDays button{
+  display:grid;grid-template-columns:auto auto;align-content:center;gap:1px 8px;
+  min-width:0;min-height:67px;position:relative;border-radius:var(--radius);
+}
+.airDays button:hover{background:var(--hover);color:var(--text)}
+.airDays b{font-size:16px;font-weight:650}
+.airDays b:not(:has(+span)),.airDays small{grid-column:1/-1}
+.airDays span,.airDays small{color:var(--dim);font-size:13px}
+.airDays em{font-style:normal;color:var(--accent);font-weight:600;margin-left:7px}
+.airDays button[aria-current]{background:var(--soft)}
+.airDays button[aria-current] b{color:var(--accent)}
+.airDays button[aria-current] b:before{
+  display:inline-block;content:'';width:7px;height:7px;border-radius:50%;background:var(--paint);
+  vertical-align:middle;margin:0 5px 3px 0;
+}
+.airDays button[aria-pressed=true]:after{
+  content:'';position:absolute;bottom:-6px;left:12%;right:12%;height:3px;background:var(--paint);
+}
+.airDays button[aria-pressed=true] :is(b,span,small){color:var(--accent)}
+.airDay{min-width:0}
+.airDay .dayHead{margin-top:22px}
+.airWeek .airDay{padding:5px 0}
+.airWeek .airDay+.airDay{border-left:1px solid var(--border)}
+.airWeek .isToday{background:color-mix(in srgb,var(--paint) 5%,var(--bg))}
+.airWeek .dayHead{display:none}
+.airNone{padding-block:24px;text-align:center;color:var(--dim);font-size:13px}
+.airWeek .grid{grid-template-columns:minmax(0,1fr);gap:0}
+.airWeek .card{--inset:clamp(6px,.63vw,12px);--cover:clamp(49px,3.72vw,62px)}
+.airWeek .entry{
+  display:grid;grid-template-columns:var(--cover) minmax(0,1fr);grid-template-rows:auto auto;
+  column-gap:var(--inset);padding:var(--inset);border-radius:var(--radius);align-items:center;
+}
+.airWeek .card:is(:hover,:has(:focus-visible)) .entry{background:var(--hover)}
+.airWeek .poster{grid-row:1/3;width:100%;border-radius:4px}
+.airWeek .fallback{padding:6px}
+.airWeek .fallback svg{width:20px}
+.airWeek .fallback span,.airWeek .flag{display:none}
+.airWeek .watchLine{height:3px}
+.airWeek .entry h3{
+  margin:0;font-size:clamp(13px,.96vw,16px);line-height:1.42;align-self:end;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere;
+}
+.airWeek .desc{
+  align-self:start;margin-top:5px;gap:5px;font-size:12px;white-space:nowrap;
+  font-variant-numeric:tabular-nums;overflow:hidden;
+}
+.airWeek .desc .faceScore{font-size:12px}
+.airWeek .desc .faceScore svg{width:12px;height:12px}
+.airWeek .desc .faceScore+span{padding-left:5px;border-color:var(--border)}
+.airProgress{display:flex;align-items:center;gap:3px;color:var(--accent);font-weight:600}
+.estimated{color:var(--dim);font-size:11px}
+.airSingle .estimated{order:1;margin-left:auto}
+.airWeek .quickBar{
+  top:auto;bottom:calc(var(--inset) - 2px);right:var(--inset);left:auto;padding:0;gap:2px;
+  aspect-ratio:auto;border-radius:6px;
+}
+.airWeek .quickBar:before{display:none}
+.airWeek .quickBar button{
+  width:28px;height:28px;border-radius:5px;color:var(--sub);
+  border:0;background:var(--panel);backdrop-filter:none;
+}
+.airWeek .quickBar button.rated{color:var(--gold)}
+.airWeek .quickBar button.addEpisode{background:var(--paint);color:var(--on-accent)}
+.airWeek .quickBar button:hover{background:var(--raised);color:var(--accent)}
+@media(hover:hover) and (pointer:fine){
+  .airWeek .card:not(:hover,:has(:focus-visible)) .quickBar button{opacity:0;pointer-events:none}
+  .airWeek .card:is(:hover,:has(:focus-visible)) .desc{visibility:hidden}
+  .airWeek .quickBar{background:var(--panel)}
+  .airWeek .card:not(:hover,:has(:focus-visible)) .quickBar{background:none}
+}
+@media(max-width:1150px),(max-width:1450px) and (pointer:coarse){
+  .airWeek{display:flex;flex-direction:column}
+  .airWeek .airDay{order:var(--day-order);padding:0}
+  .airWeek .airDay+.airDay{border:0}
+  .airWeek .airDay:has(.airNone){display:none}
+  .airWeek .dayHead{display:flex}
+  .airWeek .isToday{background:none}
+  .airWeek .grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:2px 10px}
+  .airWeek .card{--inset:8px;--cover:52px}
+  .airWeek .entry h3{font-size:15px}
+  .airWeek .desc{gap:8px;font-size:13px}
+  .airWeek .quickBar{left:calc(var(--cover) + var(--inset) * 2);right:auto;gap:5px}
+}
+@media(max-width:880px){
+  /* Counts and the optional Today action share their own line. A second digit
+     must not push the sticky dates down when switching to the full week. */
+  .airSummary{flex-basis:100%;justify-content:space-between}
+  .airSummary [role=status]{order:-1;margin-left:0}
+  .airDays em{display:none}
+  .airWeek .grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:760px){
+  .airTools{gap:9px;margin-bottom:8px}
+  .airTools [role=status],.airTools .plain{font-size:12px}
+  .airDays button{display:flex;flex-direction:column;gap:0;line-height:1.5}
+  .airDays button[aria-current] b:before{display:none}
+  .airDays b{font-size:14px}
+  .airDays span,.airDays small{font-size:11px}
+  .airWeek .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:540px){
+  .scheduleTop{margin-bottom:12px}
+  .scheduleTop .periodMenu{left:-70px}
+  .scheduleTop>.plain{font-size:13px;gap:4px}
+  .airTools .seg button{padding-inline:7px}
+  .airTools .seg+.seg{flex:auto}
+  .airTools .seg+.seg button{flex:auto}
+  .airTools .seg svg{display:none}
+  .airWeek .grid{grid-template-columns:minmax(0,1fr)}
+  .airWeek .card{--inset:7px;--cover:50px}
+  .airWeek .entry{column-gap:12px}
+  .airWeek .quickBar{left:calc(var(--cover) + var(--inset) + 12px)}
+  .airDay .dayHead{margin:18px 0 6px}
+}
+@media(max-width:370px){
+  .scheduleTop{gap:8px}
+  .scheduleTop>.plain svg:last-child{display:none}
+  .airTools .seg button{padding-inline:5px}
+}
+@media(max-width:340px){
+  .airTools .seg button{padding-inline:4px}
+}
+@media(hover:none),(pointer:coarse){
+  .airWeek .card{--cover:60px}
+  .airWeek .entry{grid-template-rows:auto auto 34px}
+  .airWeek .poster{grid-row:1/4}
+  .airWeek .entry h3{align-self:center}
+  .airWeek .desc{margin-top:0}
+  .airWeek .quickBar{position:static;margin:-34px 0 0 calc(var(--cover) + var(--inset) * 2);justify-content:flex-start}
+  .airWeek .entry:after{content:'';height:34px}
+  .airWeek .grid .quickBar button{width:32px;height:32px}
+}

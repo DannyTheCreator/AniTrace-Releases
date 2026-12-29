@@ -1,0 +1,200 @@
+/* The theme controls surface contrast, independent of the selected accent. */
+:root[data-theme=light]{
+  color-scheme:light;
+  --night:247 248 250;--panel:#fff;--raised:#eef1f5;--field:#f4f5f8;
+  --text:#171a20;--sub:#424957;--dim:#5d6572;--hint:#687282;
+  --border:#1828441a;--control-border:#18284438;--hover:#1729460d;
+  --on-accent:#fff;--ink:var(--paint);--tint:var(--brand);--accent-hover:var(--paint-hover);
+  --gold:#945600;--danger:#bb2338;--soft:rgb(var(--brand) / .08);--active:rgb(var(--brand) / .13);
+  scrollbar-color:#b7bfcb var(--bg);
+}
+:root[data-theme=light]:is([data-palette=cinema],:not([data-palette])){
+  --brand:198 23 42;--night:250 249 249;
+}
+:root[data-theme=light][data-palette=mint]{--brand:0 116 95;--night:245 249 248}
+:root[data-theme=light][data-palette=sky]{--brand:19 95 177;--night:245 248 252}
+:root[data-theme=light][data-palette=sakura]{--brand:175 44 95;--night:252 247 250}
+:root[data-theme=light] .palettePicker label{
+  --night:246 247 250;--sub:#424957;--on-accent:white;
+}
+:root[data-theme=light] .palettePicker [data-palette=mint]{--brand:0 116 95}
+:root[data-theme=light] .palettePicker [data-palette=sky]{--brand:19 95 177}
+:root[data-theme=light] .palettePicker [data-palette=sakura]{--brand:175 44 95}
+
+:root[data-theme=light] header,
+:root[data-theme=light] body[data-page=home]:not(.scrolled) header{
+  background:rgb(255 255 255 / .94);box-shadow:0 1px 0 var(--border);
+}
+:root[data-theme=light] body[data-page=home]:not(.scrolled) header:before{display:none}
+:root[data-theme=light] nav button{color:var(--sub);text-shadow:none}
+:root[data-theme=light] nav button:is(:hover,.active){color:var(--accent)}
+:root[data-theme=light] .head .search:not(:focus-within):has(input:placeholder-shown),
+:root[data-theme=light] :is(.search input,.metrics strong,.browseResults strong,.releaseFooter b){color:var(--text)}
+:root[data-theme=light] .head .search{background:var(--field);border-color:var(--border)}
+:root[data-theme=light] .head .search:focus-within{background:var(--panel);border-color:var(--paint);border-radius:5px}
+:root[data-theme=light] .periodMenu{box-shadow:0 15px 36px #18284424;border-color:var(--border)}
+:root[data-theme=light] #cardPreview{box-shadow:0 12px 32px #18284429,inset 0 0 0 1px var(--border)}
+:root[data-theme=light] dialog{box-shadow:0 22px 74px #1425433b}
+:root[data-theme=light] dialog::backdrop{background:rgb(23 31 48 / .36)}
+:root[data-theme=light] :is(.secondary,.facet button,.facet .picker,.periodMenu button,.release):hover,
+:root[data-theme=light] .periodMenu button.focus{background:#17294612;color:var(--text)}
+:root[data-theme=light] :is(.icon,.secondary,.tabs button,.tools button,.tools .picker,.chip,.plain,
+  .viewMode button,.seg button,.facetSwitch,.applied,.browseTop button,.breadcrumbs button,.releaseSubject,
+  .sourceNote a,.shelf .dayHead .plain,.shelf .homeBar .plain,.periodButton):hover{color:var(--accent)}
+:root[data-theme=light] .danger:hover{color:var(--danger);text-decoration:underline}
+:root[data-theme=light] .desc .faceScore+span,:root[data-theme=light] #sources{border-color:var(--border)}
+:root[data-theme=light] .releaseMeta b:not(:first-child){background:var(--raised);color:var(--sub)}
+:root[data-theme=light] .sourceNote.issue{background:#fff1f1;color:var(--danger)}
+:root[data-theme=light] .recordWork .workBackdrop{opacity:.24}
+:root[data-theme=light] .heat .level2{color:var(--text)}
+:root[data-theme=light] .heat .level3{background:rgb(var(--brand) / .83)}
+:root[data-theme=light] .heat button:hover{box-shadow:inset 0 0 0 2px var(--accent)}
+:root[data-theme=light] .wideCards .quickBar button:not(.addEpisode){background:var(--hover);color:var(--sub)}
+:root[data-theme=light] .wideCards .quickBar button:not(.addEpisode):hover{background:var(--active);color:var(--accent)}
+:root[data-theme=light] .card:not(.film) .quickBar button:not(.addEpisode){color:var(--text)}
+:root[data-theme=light] .card:not(.film) .quickBar button.rated{color:var(--gold)}
+
+/* Preserve the dark type treatment on artwork tiles and in the inline film panel. */
+:root[data-theme=light] .film{--gold:#ffda90}
+:root[data-theme=light] .inspector{
+  --gold:#ffca69;--text:#fff;--sub:#ddd;--dim:#bcbcbc;--accent:#fff;--accent-hover:#eee;
+  --border:#ffffff36;--hover:#ffffff21;--raised:#343434;--active:#ffffff24;--soft:#ffffff19;
+  color:var(--text);
+}
+:root[data-theme=light] :is(.spotlight,.titleBanner) .scene{
+  background:radial-gradient(ellipse at 70% 30%,hsl(var(--hue) 46% 88%),transparent 72%),var(--bg);
+}
+:root[data-theme=light] :is(.spotlight,.titleBanner) .scene:after{
+  background:linear-gradient(90deg,var(--bg) 4%,rgb(var(--night) / .9) 27%,rgb(var(--night) / .64) 42%,transparent 70%);
+}
+:root[data-theme=light] .titleBanner:after{
+  background:linear-gradient(0deg,var(--bg),transparent 32%),linear-gradient(180deg,var(--bg),transparent 31%);
+}
+:root[data-theme=light] :is(.heroCopy,.titleCopy) .filmTitle{
+  color:var(--text);text-shadow:none;background:none;-webkit-text-stroke:0;
+}
+:root[data-theme=light] :is(.heroCopy p,.heroCopy .filmMeta,.titleCopy){color:var(--text);text-shadow:none}
+:root[data-theme=light] .heroCopy .filmTitle small{color:inherit}
+:root[data-theme=light] .heroCopy{--seal-ink:var(--sub)}
+:root[data-theme=light] .heroCopy .originalName:has(svg){color:#855729}
+:root[data-theme=light] .heroCopy .listAction small{border-color:var(--control-border)}
+:root[data-theme=light] :is(.heroCopy .filmMeta strong,.summaryLine strong){color:var(--gold)}
+:root[data-theme=light] .heroCopy .filmMeta b{border-color:var(--control-border)}
+:root[data-theme=light] .heroCopy .filmMeta span+span:before{background:var(--text)}
+:root[data-theme=light] :is(.heroCopy .listAction,.heroCopy .circleAction,.titleCopy .glass){
+  background:#ffffffc7;color:var(--text);box-shadow:inset 0 0 0 1px var(--control-border);
+}
+:root[data-theme=light] :is(.heroCopy .listAction,.heroCopy .circleAction,.titleCopy .glass):hover{
+  background:white;box-shadow:inset 0 0 0 1px var(--accent);
+}
+:root[data-theme=light] .slideControls{--slide-ink:var(--accent)}
+:root[data-theme=light] .slideControls [data-do=slide]{color:var(--sub)}
+:root[data-theme=light] .slideControls [data-do=slide] i{background:#24293452}
+:root[data-theme=light] .slideControls [data-do=slide] b{text-shadow:0 1px 4px #fffc}
+:root[data-theme=light] .slideControls .pauseHero{color:var(--text);background:#fffc;border-color:var(--control-border)}
+@media(max-width:760px){
+  :root[data-theme=light] :is(.spotlight,.titleBanner) .scene:after{background:linear-gradient(90deg,var(--bg),rgb(var(--night) / .85) 43%,transparent)}
+}
+@media(max-width:570px){
+  .heroCopy .masthead{margin-inline:auto;align-items:center}
+  :root[data-theme=light] .spotlight .scene:after{background:linear-gradient(0deg,var(--bg) 6%,rgb(var(--night) / .96) 25%,rgb(var(--night) / .66) 42%,transparent 71%)}
+}
+
+/* Appearance and storage */
+.settingsTabs{padding-inline:var(--pad);border-bottom:1px solid var(--border);flex:none}
+.settingsTabs button{height:43px;font-size:14px}
+.settingsBody{padding-top:20px;overscroll-behavior:contain}
+.settingsBody h4:first-child{margin-top:0}
+.settingsBody .themePicker{margin:0 0 22px;padding:0;border:0;display:grid;grid-template-columns:repeat(3,1fr);gap:11px}
+.themePicker legend{font-size:15px;color:var(--text);font-weight:600;padding:0;margin-bottom:12px}
+.themePicker button{
+  display:grid;grid-template-columns:auto auto;align-items:center;justify-content:center;column-gap:6px;
+  color:var(--sub);font-size:13px;border-radius:8px;position:relative;padding:57px 0 9px;
+  box-shadow:inset 0 0 0 1px var(--border);overflow:hidden;
+}
+.themePicker button:is(:hover,[aria-pressed=true]){
+  color:var(--accent);background:var(--soft);box-shadow:inset 0 0 0 1px var(--paint);
+}
+.themePicker button[aria-pressed=true]{font-weight:650}
+.themePicker i{
+  --chrome:#f1f2f4;--type:#37404f;--tile:#d3d7de;
+  position:absolute;inset:6px 6px auto;height:43px;overflow:hidden;border-radius:4px;
+  background:var(--chrome);border:1px solid var(--border);
+}
+.themePicker [data-appearance=dark] i{--chrome:#202328;--type:#f7f8fa;--tile:#484c53}
+.themePicker [data-appearance=system] i{--chrome:linear-gradient(90deg,#f1f2f4 50%,#202328 50%);--tile:linear-gradient(90deg,#d3d7de 50%,#484c53 50%)}
+.themePicker i:before,.themePicker i:after{content:"";position:absolute;left:10%;border-radius:2px}
+.themePicker i:before{top:8px;width:22%;height:4px;background:var(--paint);box-shadow:0 8px var(--type)}
+.themePicker i:after{inset:23px 10% 6px;background:var(--tile);mask:repeating-linear-gradient(90deg,#000 0 21%,transparent 21% 26%)}
+.qualityPicker,.storageTitle,#cacheUsage>div,.shareGuide,.artBar{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.qualityPicker{font-size:15px;font-weight:600}
+.qualityPicker select{width:145px;margin:0;padding:8px 10px}
+#qualityNote{margin-bottom:0}
+.storageTitle{margin-bottom:9px}
+.storageTitle h4{margin:0}
+#cacheTotal{color:var(--accent);margin-left:6px;font-variant-numeric:tabular-nums}
+.artworkProgress{border-top:1px solid var(--border);margin-top:13px}
+.artworkProgress .line{flex-wrap:wrap;gap:4px 12px}
+.artworkProgress .cacheState+.cacheState{margin-top:4px;line-height:1.65;font-variant-numeric:tabular-nums}
+.artworkProgress .cacheState strong{font-weight:500;color:var(--sub)}
+#cacheUsage{margin-bottom:20px;border-block:1px solid var(--border)}
+#cacheUsage>div{font-size:13px;min-height:44px}
+#cacheUsage>div+div{border-top:1px solid var(--border)}
+#cacheUsage strong{margin-left:auto;font-weight:500;font-variant-numeric:tabular-nums}
+#cacheUsage small{margin-left:10px;color:var(--dim);font-size:12px}
+#storage button{font-size:13px;min-height:32px}
+#storage button:disabled{opacity:.48}
+#cacheUsage button{color:var(--accent);padding-left:10px}
+#cacheUsage button:enabled:hover{text-decoration:underline}
+#cacheConfirm{background:var(--field);border-radius:9px;padding:14px}
+#cacheConfirm p{margin-top:0;color:var(--text)}
+#cacheConfirm:not([hidden])~[data-clear=all]{display:none}
+#cacheNotice:not(:empty){font-size:13px;margin:12px 0;color:var(--sub)}
+.shareHeading,.shareGuide{justify-content:space-between}
+.shareHeading{margin:0}
+.shareButton{gap:7px;padding:0 13px;background:var(--hover);border-radius:6px;font-size:13px;height:35px;color:var(--text)}
+.shareButton:hover{color:var(--accent);background:var(--soft)}
+.shareGuide .shareButton,.progressBox .shareButton{height:30px;padding:0;background:none;color:var(--accent)}
+.shareGuide .shareButton:hover,.progressBox .shareButton:hover{text-decoration:underline}
+.progressBox .shareButton{margin-top:10px}
+.shareButton+.shareButton{margin-inline-start:12px}
+.movieQuality{padding-inline:10px;border-radius:6px;background:var(--hover)}
+@media(max-width:760px){
+  .movieHeading{gap:9px}
+  .movieQuality{margin-left:auto}
+}
+.titlePoster{display:block;cursor:zoom-in}
+.zoomLabel{
+  position:absolute;bottom:9px;right:9px;display:flex;gap:4px;align-items:center;
+  font-size:12px;color:#fff;background:#101218bd;border-radius:4px;padding:4px 7px;
+}
+.titlePoster:hover .zoomLabel{background:#101218ed}
+@media(hover:hover) and (pointer:fine){
+  .titlePoster .zoomLabel{opacity:0;transition:opacity .16s}
+  .titlePoster:is(:hover,:focus-visible) .zoomLabel{opacity:1}
+}
+.artDialog{width:fit-content;max-width:min(94vw,1500px);padding:14px;overflow:hidden;flex-direction:column}
+.artDialog[open]{display:flex}
+.artDialog .dialogHead{margin-bottom:10px;flex-wrap:nowrap}
+.artDialog h2{max-width:70vw;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:16px}
+.artViewport{max-width:100%;min-height:90px;overflow:auto;display:flex;overscroll-behavior:contain}
+.artViewport img{margin:auto;max-height:calc(100dvh - 194px);max-width:100%;object-fit:contain;cursor:zoom-in}
+.artViewport .nativeSize{max-width:none;max-height:none;flex:none;cursor:zoom-out}
+.artBar{margin-top:12px;font-size:13px;color:var(--sub)}
+.artBar button{height:32px;padding-inline:12px;font-size:13px}
+@media(max-width:540px){
+  .settingsTabs{gap:19px}
+  .themePicker button{font-size:12px;gap:4px}
+  .settingsBody .themePicker{gap:7px;min-width:0}
+  .shareHeading{gap:8px}
+  .shareButton{font-size:12px}
+  .zoomLabel{inset:auto 4px 5px auto;padding:3px 5px;font-size:11px}
+  .artBar{font-size:12px}
+}
+@media(max-height:650px){
+  .settingsDialog .dialogHead{padding-block:12px 5px}
+  .settingsTabs button{height:37px}
+  .settingsBody{padding-block:12px}
+  .settingsBody .themePicker{margin-bottom:13px}
+  .settingsBody .palettePicker{margin-bottom:12px;padding-bottom:12px}
+}
