@@ -134,6 +134,8 @@ if ($LASTEXITCODE -eq 0) { git push origin "refs/tags/$tag" }
 
 [放課後公开发布仓库](https://github.com/DannyTheCreator/AniTrace-Releases) 只接收已核对的版本快照。这里的工作流会执行测试和构建，跳过自动创建草稿。发布时一并上传同一次构建的 EXE、ZIP 和 `SHA256SUMS.txt`，避免混用不同构建的校验值。
 
+GitHub 会过滤附件名中的汉字。上传时将完整文件名用作页面显示标签，将下载文件名设为 `v1.1.0-win-x64.exe` 和 `v1.1.0-win-x64.zip`，随版本更新。保留 EXE 和 ZIP 的原始内容，只替换发布用 `SHA256SUMS.txt` 每行末尾的文件名。核对远端摘要与本地原件一致后，再用公开下载链接复查。
+
 ## 可选数据维护
 
 日常运行和构建使用已提交的快照，无需以下步骤。重建会改写索引，请在提交前审查变更。

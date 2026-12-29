@@ -2,7 +2,7 @@
   <img src="public/logo.svg" width="68" alt="">
   <h1>放課後</h1>
   <p>在自己的电脑上查番、追番，记下每一集的进度和看完后的感想。</p>
-  <p><strong><a href="https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.1.0/%E6%94%BE%E8%AA%B2%E5%BE%8C-1.1.0-win-x64.exe">下载 Windows 版 · EXE</a></strong>　·　<a href="https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.1.0/%E6%94%BE%E8%AA%B2%E5%BE%8C-1.1.0-win-x64.zip">便携 ZIP</a>　·　<a href="https://github.com/DannyTheCreator/AniTrace-Releases/releases/latest">最新版本与校验文件</a></p>
+  <p><strong><a href="https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.1.0/v1.1.0-win-x64.exe">下载放課後 1.1.0 · Windows EXE</a></strong>　·　<a href="https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.1.0/v1.1.0-win-x64.zip">便携 ZIP</a>　·　<a href="https://github.com/DannyTheCreator/AniTrace-Releases/releases/latest">最新版本与校验文件</a></p>
   <p><a href="#下载与使用">下载与使用</a> · <a href="#收藏与备份">收藏与备份</a> · <a href="#使用指南">使用指南</a> · <a href="#从源码运行">从源码运行</a> · <a href="BUILD.md">构建与发布</a></p>
 </div>
 
@@ -16,17 +16,17 @@
 
 新装桌面版按浏览需要加载图片。想提前下载时，在「设置与备份 → 缓存管理」点「开启预加载」。全库预加载可能占用数 GB 流量和磁盘空间。
 
-下面以 1.1.0 的构建为例，选择一种下载方式即可。旧版附件名可能不同。
+选择一种下载方式即可。GitHub 下载时使用下表中的文件名，打开后窗口标题为「放課後」。
 
 | 文件 | 用法 |
 | --- | --- |
-| `放課後-1.1.0-win-x64.exe` | 推荐。下载后双击，可单独保存或转发给朋友。 |
-| `放課後-1.1.0-win-x64.zip` | 右键选择「全部解压」后双击同一个 EXE。附有使用说明和第三方许可。 |
+| [v1.1.0-win-x64.exe](https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.1.0/v1.1.0-win-x64.exe) | 推荐。下载后双击，可单独保存或转发给朋友。 |
+| [v1.1.0-win-x64.zip](https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.1.0/v1.1.0-win-x64.zip) | 右键选择「全部解压」，再双击其中的 `放課後-1.1.0-win-x64.exe`。附有使用说明和第三方许可。 |
 
 程序未签名。在下载目录中打开 PowerShell，把下面的文件名换成实际下载的 ZIP 或 EXE 文件名，计算 SHA-256，与同一版本 [SHA256SUMS.txt](https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.1.0/SHA256SUMS.txt) 中对应文件的值核对。
 
 ```powershell
-Get-FileHash -LiteralPath '.\放課後-1.1.0-win-x64.exe' -Algorithm SHA256
+Get-FileHash -LiteralPath '.\v1.1.0-win-x64.exe' -Algorithm SHA256
 ```
 
 独立窗口使用 [Microsoft Edge WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)。如果运行时缺失，程序会尝试用默认浏览器打开。使用期间请保留提示窗口，点击「确定」后本机服务会退出。
