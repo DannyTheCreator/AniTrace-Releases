@@ -37,6 +37,7 @@ async function browser(snapshot=local()){
   ctx.repaintDetails=()=>paints.push(ctx.detailBlock(a));
   ctx.live=async()=>respond({},502);
   ctx.fetch=async url=>{
+    if(url==='/api/calendar')return respond({items:[],retryAfter:3600});
     const part=url.split('/').pop().split('?')[0];
     calls.push(part);
     return part==='local'?respond(snapshot):ctx.live(part);
@@ -50,6 +51,16 @@ async function browser(snapshot=local()){
   };
   return {ctx,run,a,calls,events,timers,fire,paints};
 }
+
+test('only a confirmed regular episode count can replace the current season length',async()=>{
+  const {a,ctx}=await browser();
+  ctx.applySubject(a,{eps:13,epsConfirmed:false});
+  assert.equal(a.eps,10);
+  ctx.applySubject(a,{eps:1,epsConfirmed:true},true);
+  assert.equal(a.eps,10);
+  ctx.applySubject(a,{eps:11,epsConfirmed:true});
+  assert.equal(a.eps,11);
+});
 
 test('the first detail paint shares one local read and does not wait for any remote response',async()=>{
   const {a,ctx,calls,paints,run}=await browser();

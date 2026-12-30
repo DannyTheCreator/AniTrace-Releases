@@ -11,10 +11,12 @@ from contextlib import contextmanager, closing
 import threading
 import webbrowser
 import sys
+from functools import lru_cache
+from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from app_info import APP_ID, APP_NAME
-from app_paths import BUNDLE as ROOT, DATA as USER_DATA, HOME, DESKTOP
+from app_paths import BUNDLE as ROOT, DATA as USER_DATA, HOME, DESKTOP, PROFILE_LABEL
 from urllib.error import HTTPError
 from urllib.parse import urlsplit, parse_qs
 import bangumi, releases, series, posters, preload, hero_art, scene_art
@@ -40,7 +42,7 @@ def apply_names(item,cn,original):
 def merge(item,info):
     if 'id' in info and str(info['id'])!=item['id']:return
     apply_names(item,info.get('cn'),info.get('original'))
-    if info.get('eps') and not item.get('eps'):
+    if info.get('eps') and (not item.get('eps') or info.get('epsConfirmed') is True):
         item['eps']=info['eps']
     for k in ['score','votes','pic','summary']:
         if info.get(k):item[k]=info[k]
@@ -51,7 +53,8 @@ def add_calendar(days,catalog=None):
         for obj in day['items']:
             key=str(obj['id'])
             date=obj.get('air_date') or ''
-            if not key.isdigit() or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',date):continue
+            if not re.fullmatch(r'[1-9][0-9]*',key) or datetime.date.fromisoformat(date).isoformat()!=date:
+                raise ValueError('Invalid calendar item')
             info=bangumi.basic(obj)
             a=catalog.setdefault(key,dict(id=key,title=info['cn'] or info['original'],jp=info['original'],aliases=[],
                 year=int(date[:4]),q=(int(date[5:7])-1)//3,date=date,end='',type='TV',eps=0,score=0,tags=[],pic='',studio='',related=[]))
@@ -64,8 +67,9 @@ HISTORY=USER_DATA/'calendar_archive.json'
 def calendar_days(raw):
     """Validate the entire response before removing a single existing air day."""
     days=json.loads(raw)
-    if (not isinstance(days,list) or len(days)!=7 or {d['weekday']['id'] for d in days}!=set(range(1,8))
-            or any(not isinstance(d['items'],list) for d in days)):
+    if (not isinstance(days,list) or len(days)!=7
+            or any(type(d['weekday']['id']) is not int or not isinstance(d['items'],list) for d in days)
+            or {d['weekday']['id'] for d in days}!=set(range(1,8))):
         raise ValueError('Invalid calendar')
     preview={}
     add_calendar(days,preview)
@@ -76,16 +80,37 @@ def calendar_days(raw):
 def calendar_cache(path):
     try:
         return calendar_days(path.read_bytes()),path.stat().st_mtime+86400
-    except (OSError,ValueError,KeyError,TypeError,AttributeError):
+    except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError):
         return None,0
 
+def valid_history_item(a):
+    if not (isinstance(a,dict) and isinstance(a.get('id'),str) and a['id'].isdecimal()
+            and all(isinstance(a.get(k),str) for k in ('title','jp','type','date','pic'))
+            and all(isinstance(a.get(k),list) for k in ('aliases','tags','related'))
+            and all(isinstance(v,str) for k in ('aliases','tags') for v in a[k])
+            and type(a.get('year')) is int and type(a.get('q')) is int and 0<=a['q']<=3
+            and type(a.get('eps')) is int and a['eps']>=0):
+        return False
+    try:return datetime.date.fromisoformat(a['date']).isoformat()==a['date']
+    except ValueError:return False
+
+def calendar_history(*,recover=False):
+    try:raw=HISTORY.read_bytes()
+    except FileNotFoundError:return {}
+    try:rows=json.loads(raw)
+    except (ValueError,RecursionError):rows=None
+    valid=[a for a in rows if valid_history_item(a)] if isinstance(rows,list) else []
+    if recover and (not isinstance(rows,list) or len(valid)!=len(rows)):
+        # Keep the original bytes for recovery before rebuilding a damaged archive.
+        with HISTORY.with_suffix(f'.{time.time_ns()}.bak').open('xb') as backup:
+            backup.write(raw)
+    return {a['id']:a for a in valid}
+
 try:
-    history=json.loads(HISTORY.read_bytes())
-    for a in history:
-        if (isinstance(a,dict) and isinstance(a.get('id'),str)
-                and {'title','jp','aliases','type','date','year','q','pic','tags','related','eps'}<=a.keys()):
-            CAT.setdefault(a['id'],a)
-except (OSError,ValueError,TypeError):
+    for key,a in calendar_history().items():
+        a.pop('day',None)
+        CAT.setdefault(key,a)
+except OSError:
     pass
 cached_days,NEXT_CHECK=calendar_cache(CALENDAR)
 if not cached_days:add_calendar(json.loads((DATA/'calendar.json').read_bytes()))
@@ -100,26 +125,34 @@ def apply_titles(catalog,titles):
     for key,(cn,original) in titles.items():
         if key in catalog:apply_names(catalog[key],cn,original)
 
+def apply_cached_subjects(catalog, calendar_stamp, days):
+    airing = {str(obj['id']):obj for day in days for obj in day['items']}
+    updated = {}
+    for key, stamp, info in series.catalog_subjects(catalog):
+        if stamp < updated.get(key, 0):
+            continue
+        item = catalog[key]
+        if key in airing and stamp < calendar_stamp:
+            # The calendar often has ratings but no episode count. A confirmed
+            # detail can still correct an old count from the bundled catalog.
+            obj = airing[key]
+            rating = obj.get('rating') or {}
+            info = info.copy()
+            if rating.get('score'):info.pop('score', None)
+            if rating.get('total'):info.pop('votes', None)
+            if obj.get('eps'):info.pop('eps', None)
+        merge(item, info)
+        updated[key] = stamp
+
 apply_titles(CAT,json.loads((DATA/'bangumi_titles.json').read_bytes()))
 if cached_days:add_calendar(cached_days)
-meta_dates={}
-for file in bangumi.INFO.glob('*.json'):
-    if file.stem in CAT:
-        info,stamp=series.cached(file,file.stem,'subject')
-        if info:
-            merge(CAT[file.stem],info)
-            meta_dates[file.stem]=stamp
-for file in series.CACHE.glob('*-subject.json'):
-    key=file.name.removesuffix('-subject.json')
-    if key not in CAT:continue
-    info,stamp=series.cached(file,key,'subject')
-    if info and (CAT[key].get('day') or stamp>=meta_dates.get(key,0)):
-        merge(CAT[key],info)
+apply_cached_subjects(CAT, NEXT_CHECK - 86400, cached_days or [])
 season_sources=json.loads((DATA/'season_index.json').read_text(encoding='utf8'))
 posters.apply(CAT)
 for source in posters.THUMBS.glob('*.source'):
     if source.stem in CAT and posters.local(source.stem).is_file():
-        CAT[source.stem]['coverSource']=source.read_text(encoding='utf8')
+        try:CAT[source.stem]['coverSource']=source.read_text(encoding='utf8')
+        except (OSError,UnicodeError):pass
 for a in CAT.values():
     a.update(season_sources.get(a['id'],{}))
     if a['id'] in preload.SOURCES and not a['pic'].startswith('https://lain.bgm.tv/'):
@@ -128,6 +161,7 @@ for a in CAT.values():
         a['year'],a['q']=int(a['date'][:4]),(int(a['date'][5:7])-1)//3
     if not a['pic'] and a['id'].isdigit():a['pic']='https://api.bgm.tv/v0/subjects/'+a['id']+'/image?type=common'
 CAL_LOCK=threading.Lock()
+CAT_LOCK=threading.Lock()
 
 def refresh_calendar():
     global NEXT_CHECK
@@ -137,26 +171,53 @@ def refresh_calendar():
             try:
                 raw=bangumi.read_api('calendar',timeout=5)
                 days=calendar_days(raw)
-                before=[dict(a) for a in CAT.values() if a.get('day')]
-                history=json.loads(HISTORY.read_text(encoding='utf8')) if HISTORY.exists() else []
-                old={a['id']:a for a in history+before}
+                with CAT_LOCK:
+                    before=[dict(a) for a in CAT.values() if a.get('day')]
+                old=calendar_history(recover=True)
+                old.update((a['id'],a) for a in before)
                 for a in old.values():a.pop('day',None)
                 bangumi.write(HISTORY,json.dumps(list(old.values()),ensure_ascii=False).encode())
                 bangumi.write(CALENDAR,raw)
-                for a in before:CAT[a['id']].pop('day',None)
-                old_size=len(CAT)
-                add_calendar(days)
+                with CAT_LOCK:
+                    for a in before:CAT[a['id']].pop('day',None)
+                    old_size=len(CAT)
+                    add_calendar(days)
                 if len(CAT)!=old_size:auto_covers.hd.wake.set()
                 NEXT_CHECK=time.time()+86400
-            except (OSError,ValueError,KeyError,TypeError,AttributeError):
+            except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError):
                 pass
+
+def calendar_response():
+    # Join the background refresh here, never on the critical catalog request.
+    refresh_calendar()
+    with CAT_LOCK:
+        items=[a.copy() for a in CAT.values() if a.get('day')]
+        delay=int(min(86400,max(1,NEXT_CHECK-time.time()+1)))
+    return gzip.compress(json.dumps(dict(items=items,retryAfter=delay),ensure_ascii=False,
+                                    separators=(',',':')).encode(),2)
 
 auto_covers=preload.Preloader(CAT,refresh_calendar,settings=USER_DATA/'cache_settings.json')
 
+# Legacy stills, scenery and a poster for another season. A replacement at the
+# same path is a different file and remains eligible as a custom banner.
+OLD_BANNERS={
+    '400602':'1cc136c9c5d673f061a73d9bf83ae9dab4b78e5ba994bd5cd3840cb36ee543dd',
+    '420628':'8dd2ff6f0488983f2d8af5af3ebfb33f8c0f8650f5a39c14aa48e85181b399ec',
+    '567896':'7a60e5ae30f6734b112e685ec316b0586b5c9863fc74201ee5c5eae92b7cb330',
+    '568244':'5488f80b0d0660281cb852460bdec0a8e869baa053c596a186258a898e7957d8',
+}
+
+@lru_cache(maxsize=32)
+def banner_digest(file,identity):
+    return sha256(file.read_bytes()).hexdigest()
+
 def local_banner(file):
     try:
-        return (file.stem in CAT and re.fullmatch(r'[0-9]+\.jpg',file.name)
-                and not file.is_symlink() and file.is_file() and 0 < file.stat().st_size <= 10_000_000)
+        if file.stem not in CAT or not re.fullmatch(r'[0-9]+\.jpg',file.name):return False
+        meta=file.lstat()
+        if not stat.S_ISREG(meta.st_mode) or not 0 < meta.st_size <= 10_000_000:return False
+        excluded=OLD_BANNERS.get(file.stem)
+        return not excluded or banner_digest(file,(meta.st_ino,meta.st_size,meta.st_mtime_ns))!=excluded
     except OSError:
         return False
 
@@ -166,19 +227,31 @@ def local_artwork(key):
     result = scene_art.catalog_entry(root / (key + '.scene')) or {}
     if not key.isdecimal():
         return result
+    entry = hero_art.ART.get(key)
+    if hero_art.matches_scene(entry,result):
+        result['cachedKeyArt']=True
     # The image routes validate the bytes. Avoid reading multi-megabyte
     # posters here just to report whether a cached copy is available.
-    for suffix, field, limit in (('.jpg', 'cachedOriginal', posters.ORIGINAL_LIMIT),
-                                 ('.hero', 'cachedKeyArt', hero_art.LIMIT)):
-        if suffix == '.hero' and key not in hero_art.ART:
-            continue
+    files=[(root/(key+'.jpg'),'cachedOriginal',posters.ORIGINAL_LIMIT)]
+    if entry:
+        files.extend((path,'cachedKeyArt',hero_art.LIMIT) for path in hero_art.local_paths(key,entry))
+    for path,field,limit in files:
+        if field in result:continue
         try:
-            info = (root / (key + suffix)).lstat()
+            info = path.lstat()
         except OSError:
             continue
         if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= limit:
             result[field] = True
     return result
+
+def cached_images(root,suffixes=('.jpg',)):
+    # A missing or inaccessible cache must not prevent loading the library.
+    try:
+        for name,info in cache_management.image_entries(root,suffixes):
+            if info.st_size:yield name,info
+    except OSError:
+        return
 
 def catalog_response():
     # Never put a remote calendar request on the critical path of a page load.
@@ -186,12 +259,17 @@ def catalog_response():
         threading.Thread(target=refresh_calendar,daemon=True).start()
     auto_covers.hd.refresh_index()
     reviewed=hero_art.ART
-    rows=[a.copy() for a in CAT.values()]
-    thumbs={p.stem for p in posters.THUMBS.glob('*.jpg')}
-    full={p.stem for p in bangumi.COVERS.glob('*.jpg')}
-    originals={p.stem for p in posters.ORIGINALS.glob('*.jpg')}
-    visuals={p.stem for p in posters.ORIGINALS.glob('*.hero')}
-    scenes={p.stem:scene_art.catalog_entry(p) for p in posters.ORIGINALS.glob('*.scene') if p.stem in CAT}
+    with CAT_LOCK:
+        rows=[a.copy() for a in CAT.values()]
+    thumbs={name[:-4] for name,_ in cached_images(posters.THUMBS)}
+    full={name[:-4] for name,_ in cached_images(bangumi.COVERS)}
+    originals,visuals,scenes=set(),set(),{}
+    for name,info in cached_images(posters.ORIGINALS,('.jpg','.hero','.scene')):
+        key,_,suffix=name.rpartition('.')
+        if suffix=='jpg' and info.st_size<=posters.ORIGINAL_LIMIT:originals.add(key)
+        elif suffix=='hero' and info.st_size<=hero_art.LIMIT:visuals.add(key)
+        elif suffix=='scene' and key in CAT:
+            scenes[key]=scene_art.catalog_entry(posters.ORIGINALS/name,info)
     art={p.stem for p in ART.glob('*.jpg') if local_banner(p)}
     for a in rows:
         key=a['id']
@@ -202,9 +280,11 @@ def catalog_response():
         if key in reviewed:
             entry=reviewed[key]
             a['keyArt']=dict(version=entry['sha256'][:16], x=entry['x'], y=entry['y'],
-                             frame=entry.get('frame',193 if entry['w']>=entry['h'] else 134),
-                             cached=key in visuals)
-            if 'crop' in entry:a['keyArt']['crop']=entry['crop']
+                             frame=hero_art.frame_width(entry),
+                             cached=key in visuals or hero_art.versioned_stem(key,entry) in visuals
+                             or hero_art.matches_scene(entry,a))
+            for field in ('crop','tileX','tileY','tileWidth'):
+                if field in entry:a['keyArt'][field]=entry[field]
             if entry.get('shelfOnly'):a['keyArt']['shelfOnly']=True
             if entry.get('tile'):a['keyArt']['tile']=True
         if a['pic'].startswith('https://lain.bgm.tv/'):
@@ -219,41 +299,72 @@ def database():
         conn.execute('CREATE TABLE IF NOT EXISTS library (id TEXT PRIMARY KEY, record TEXT NOT NULL)')
         yield conn
 
+def read_library(conn):
+    return {key:json.loads(value) for key,value in conn.execute('SELECT id,record FROM library')}
+
 def library():
     with database() as conn:
-        return {key:json.loads(value) for key,value in conn.execute('SELECT id,record FROM library')}
+        return read_library(conn)
 
 def num(value, limit):
     if type(value) is not int or not 0 <= value <= limit:
         raise ValueError
     return value
 
-def normalize(key, value):
+def normalize(key,value,previous=None,*,restoring=False):
     if key not in CAT or not isinstance(value,dict) or value.get('status') not in ['wish','watch','done']:
         raise ValueError
     date = value.get('date','')
     if date: date = datetime.date.fromisoformat(date).isoformat()
     note = value.get('note','')
     if not isinstance(note,str) or len(note)>2000: raise ValueError
-    return dict(status=value['status'], progress=num(value.get('progress',0),CAT[key]['eps'] or 99999),
+    # A corrected episode total must not make an existing note or rating uneditable.
+    limit=99999 if restoring else max(CAT[key]['eps'] or 99999,(previous or {}).get('progress',0))
+    return dict(status=value['status'], progress=num(value.get('progress',0),limit),
                 score=num(value.get('score',0),10),date=date or '',note=note,
                 updated=num(value.get('updated',0),10**14))
 
-def update(changes):
+class LibraryConflict(Exception):
+    """The affected records changed in a different window."""
+
+def update(changes,*,expected=None,add_only=False,restoring=False):
     if not isinstance(changes,dict): raise ValueError
+    if expected is not None and (not isinstance(expected,dict) or expected.keys()!=changes.keys()):
+        raise ValueError
     with database() as conn:
+        # Compare, merge and take the response snapshot under the same write lock.
+        conn.execute('BEGIN IMMEDIATE')
+        saved=read_library(conn)
+        if expected is not None and any(saved.get(k)!=v for k,v in expected.items()):
+            raise LibraryConflict(saved)
+        imported=[]
+        invalid=0
         for key, value in changes.items():
-            if value is None:
+            if add_only and (key in saved or key not in CAT):
+                continue
+            if value is None and not add_only:
                 conn.execute('DELETE FROM library WHERE id=?',(key,))
+                saved.pop(key,None)
             else:
-                conn.execute('INSERT OR REPLACE INTO library VALUES (?,?)',(key,json.dumps(normalize(key,value),ensure_ascii=False)))
-    return library()
+                try:
+                    record=normalize(key,value,saved.get(key),restoring=add_only or restoring)
+                    raw=json.dumps(record,ensure_ascii=False)
+                    conn.execute('INSERT OR REPLACE INTO library VALUES (?,?)',(key,raw))
+                except (TypeError,ValueError):
+                    if not add_only:raise
+                    invalid+=1
+                    continue
+                saved[key]=record
+                if add_only:imported.append(key)
+        if add_only:return dict(records=saved,imported=imported,invalid=invalid)
+        return saved
 
 def cover(key):
     if key not in CAT:return
     a=CAT[key]
-    if (bangumi.COVERS/(key+'.jpg')).exists():return bangumi.image(key,'')
     if not a['pic'].startswith('https://lain.bgm.tv/') and not a.get('day'):
+        cached=bangumi.image(key,'')
+        if cached:return cached
         merge(a,bangumi.meta(key))
     return posters.cover(key,a['pic'])
 
@@ -264,7 +375,7 @@ class Handler(BaseHTTPRequestHandler):
         mime='image/webp' if data.startswith(b'RIFF') else 'image/png' if data.startswith(b'\x89PNG') else 'image/jpeg'
         return self.reply(data,mime)
 
-    def reply(self,data,mime='application/json',code=200,compressed=False,retry_after=0):
+    def reply(self,data,mime='application/json',code=200,compressed=False,retry_after=0,direct_error=None):
         self.send_response(code)
         self.send_header('Content-Type',mime)
         self.send_header('Content-Length',str(len(data)))
@@ -272,6 +383,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
         if retry_after:self.send_header('Retry-After',str(retry_after))
+        if direct_error:self.send_header('X-DMHy-Direct-Error',direct_error)
         if compressed:self.send_header('Content-Encoding','gzip')
         self.end_headers()
         try:self.wfile.write(data)
@@ -289,14 +401,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(b'{}',code=404)
             key,part=parts[3:]
             if part=='local':
-                return self.reply(json.dumps(series.local(key),ensure_ascii=False).encode())
+                return self.reply(json.dumps(series.local(key,known_eps=CAT[key].get('eps')),ensure_ascii=False).encode())
             try:
                 live=parse_qs(urlsplit(self.path).query).get('live')==['1']
-                info=series.get(key,part,fresh_only=live)
+                info=series.get(key,part,fresh_only=live,known_eps=CAT[key].get('eps'))
                 if part=='subject':
                     a=CAT[key]
-                    merge(a,info)
-                    info=dict(info,title=a['title'],jp=a['jp'],aliases=a['aliases'])
+                    with CAT_LOCK:
+                        merge(a,info)
+                        info=dict(info,title=a['title'],jp=a['jp'],aliases=a['aliases'])
                 return self.reply(json.dumps(info,ensure_ascii=False).encode())
             except (OSError,ValueError) as exc:
                 if isinstance(exc,HTTPError) and exc.code in (400,401,403,404,410):
@@ -309,7 +422,7 @@ class Handler(BaseHTTPRequestHandler):
             a=CAT[key]
             if not a.get('day') and key.isdecimal():
                 local=parse_qs(urlsplit(self.path).query).get('local')==['1']
-                info={} if local else bangumi.meta(key)
+                info={} if local else bangumi.meta(key,known_eps=a.get('eps'))
                 if info:merge(a,info)
                 else:
                     # Keep offline values out of the mutable live catalog.
@@ -325,7 +438,8 @@ class Handler(BaseHTTPRequestHandler):
                 term=args.get('q',[''])[0].strip()
                 if len(term)>100:return self.reply(b'{"direct":"query"}',code=400)
                 rows=releases.search(site,CAT[key],term,refresh=args.get('refresh')==['1'])
-                return self.reply(json.dumps(rows,ensure_ascii=False).encode())
+                return self.reply(json.dumps(rows,ensure_ascii=False).encode(),
+                                  direct_error=getattr(rows,'direct_error',None))
             except releases.SourceError as exc:
                 return self.reply(json.dumps(exc.errors).encode(),code=502)
             except releases.FEED_ERRORS as exc:
@@ -333,7 +447,11 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 return self.reply(json.dumps({'direct':'internal','kind':type(exc).__name__}).encode(),code=502)
         if path=='/api/catalog':return self.reply(catalog_response(),compressed=True)
-        if path=='/api/library':return self.reply(json.dumps(library()).encode())
+        if path=='/api/calendar':return self.reply(calendar_response(),compressed=True)
+        if path=='/api/library':
+            try:return self.reply(json.dumps(library()).encode())
+            except (sqlite3.Error,OSError,ValueError):
+                return self.reply(b'{}',code=500)
         if path=='/api/ping':return self.reply(json.dumps(PING,separators=(',',':')).encode())
         if path=='/api/cache':
             try:
@@ -357,7 +475,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(b'{}',code=404)
             try:
                 if key in preload.SOURCES or not key.isdigit() or CAT[key]['pic'].startswith('https://api.bgm.tv/'):
-                    data=posters.local(key).read_bytes() if preload.download(CAT[key]) else None
+                    data=posters.cached_preview(key) if preload.download(CAT[key]) else None
                 else:
                     data=posters.thumbnail(key,CAT[key]['pic'])
             except OSError:
@@ -414,23 +532,30 @@ class Handler(BaseHTTPRequestHandler):
                 mime={'.js':'application/javascript','.svg':'image/svg+xml'}.get(file.suffix,mimetypes.guess_type(file)[0] or 'text/plain')
                 content=file.read_bytes()
                 if path=='/index.html' and DESKTOP:
-                    content=content.replace(b'<html ', b'<html data-desktop ')
+                    content=content.replace(b'<html ', f'<html data-desktop="{PROFILE_LABEL}" '.encode(), 1)
                 return self.reply(content,mime)
         self.reply(b'{}',code=404)
 
     def do_POST(self):
         host='127.0.0.1:'+str(self.server.server_port)
-        if self.path not in ('/api/library','/api/cache') or self.headers.get('Host')!=host or self.headers.get('Origin','http://'+host)!='http://'+host or self.headers.get('Content-Type')!='application/json':
+        if self.path not in ('/api/library','/api/library/import','/api/cache') or self.headers.get('Host')!=host or self.headers.get('Origin','http://'+host)!='http://'+host or self.headers.get('Content-Type')!='application/json':
             return self.reply(b'{}',code=403)
         try:
             cache=self.path=='/api/cache'
             n=num(int(self.headers['Content-Length']),1024 if cache else 32_000_000)
             body=json.loads(self.rfile.read(n))
             if not isinstance(body,dict):raise ValueError
-            saved=cache_management.manage(auto_covers,body) if cache else update(body)
+            if cache:saved=cache_management.manage(auto_covers,body)
+            elif self.path=='/api/library/import':saved=update(body,add_only=True)
+            elif 'changes' in body:
+                if not isinstance(body.get('expected'),dict):raise ValueError
+                saved=update(body['changes'],expected=body['expected'],restoring=body.get('restore') is True)
+            else:saved=update(body)  # Older clients sent a plain map of records.
+        except LibraryConflict as conflict:
+            return self.reply(json.dumps(conflict.args[0]).encode(),code=409)
         except (ValueError,TypeError,KeyError):
             return self.reply(b'{}',code=400)
-        except OSError:
+        except (OSError,sqlite3.Error):
             return self.reply(b'{}',code=500)
         self.reply(json.dumps(saved).encode())
 

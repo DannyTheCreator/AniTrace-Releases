@@ -4,7 +4,9 @@ The checked-in index contains sources and framing only. Never let a web
 request specify a remote URL or share the poster cache entry with key art.
 """
 from hashlib import sha256
-from http.client import HTTPException, IncompleteRead
+from http.client import HTTPException, IncompleteRead, RemoteDisconnected
+from ssl import SSLEOFError
+from urllib.error import URLError
 import json
 import logging
 import re
@@ -40,14 +42,22 @@ def validate_index(entries, catalog):
         if not key.isdecimal() or (catalog is not None and key not in catalog) or not isinstance(entry, dict):
             raise ValueError('Invalid artwork ID')
         digest = entry['sha256']
-        if not re.fullmatch('[0-9a-f]{64}', digest) or digest in digests:
+        if (not re.fullmatch('[0-9a-f]{64}', digest) or digest in digests
+                or not scene_art.belongs_to(key, digest)):
             raise ValueError('Invalid or duplicate artwork digest')
         digests.add(digest)
         for field in ('url', 'page'):
             if not isinstance(entry[field], str) or scene_art.origin(entry[field]) in ('lain.bgm.tv', 'api.bgm.tv'):
                 raise ValueError('Invalid artwork source')
-            if entry.get('tile') and scene_art.Visuals.still(entry[field]):
+            if scene_art.Visuals.still(entry[field]):
                 raise ValueError('A still is not a reviewed poster')
+        for field in ('tileX', 'tileY'):
+            if field in entry and (not entry.get('tile') or type(entry[field]) is not int
+                                   or not 0 <= entry[field] <= 100):
+                raise ValueError('Invalid tile position')
+        if 'tileWidth' in entry and (not entry.get('tile') or type(entry['tileWidth']) is not int
+                                     or not 55 <= entry['tileWidth'] <= 100):
+            raise ValueError('Invalid tile width')
         crop = entry.get('crop', [0, 0, 100, 100])
         if (not isinstance(crop, list) or len(crop) != 4
                 or any(type(n) is not int for n in (*crop, entry['x'], entry['y'], entry['w'],
@@ -121,8 +131,9 @@ def download(url):
                 if length is not None and len(data) < length:
                     raise IncompleteRead(data, length - len(data))
                 return data
-        except IncompleteRead:
-            if attempt:
+        except (IncompleteRead, SSLEOFError, ConnectionResetError, RemoteDisconnected, URLError) as exc:
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            if attempt or not isinstance(reason, (IncompleteRead, SSLEOFError, ConnectionResetError, RemoteDisconnected)):
                 raise
 
 
@@ -133,21 +144,60 @@ def matches(data, entry):
             and sha256(data).hexdigest() == entry['sha256'])
 
 
+def matches_scene(entry, local):
+    """A catalog hint only. Serving the bytes still requires the full digest."""
+    return bool(entry and local.get('sceneArt', {}).get('version') == entry['sha256'][:16])
+
+
+def frame_width(entry):
+    """A landscape file with a title panel can contain a portrait poster."""
+    _, _, w, h = entry.get('crop', (0, 0, 100, 100))
+    return entry.get('frame', 193 if entry['w'] * w >= entry['h'] * h else 134)
+
+
+def versioned_stem(key, entry):
+    return key + '.' + entry['sha256'][:16]
+
+
+def local_paths(key, entry):
+    """Prefer a preloaded replacement while keeping the older file intact."""
+    replacement = posters.ORIGINALS / (versioned_stem(key, entry) + '.hero')
+    if replacement.is_file() and not replacement.is_symlink():
+        yield replacement
+    yield posters.ORIGINALS / (key + '.hero')
+
+
+def local_path(key, entry):
+    return next(local_paths(key, entry))
+
+
 def get(key, *, cached=False, version=''):
     if not key.isdecimal():
         return
-    path = posters.ORIGINALS / (key + '.hero')
     with locks[int(key) % len(locks)]:
         info = ART.get(key)
         if not info or (version and version != info['sha256'][:16]):
             return
-        try:
-            if not path.is_symlink() and path.is_file() and path.stat().st_size <= LIMIT:
+        # A visual collected before its framing was reviewed may already be
+        # on disk. Check the small header before opening any large originals.
+        scene = posters.ORIGINALS / (key + '.scene')
+        if matches_scene(info, scene_art.catalog_entry(scene)):
+            existing = scene_art.read(scene)
+            if existing and existing[0]['sha256'] == info['sha256'] and ART.get(key) == info:
+                return existing[1]
+        # A truncated preloaded file must not mask an intact copy. Check the
+        # full reviewed digest for either name before serving a single byte.
+        paths = list(local_paths(key, info))
+        for path in paths:
+            try:
+                details = path.lstat()
+                if not stat.S_ISREG(details.st_mode) or not 0 < details.st_size <= LIMIT:
+                    continue
                 data = path.read_bytes()
                 if matches(data, info) and ART.get(key) == info:
                     return data
-        except OSError:
-            pass
+            except OSError:
+                continue
         if cached or retry_after.get(key, 0) > time.monotonic():
             return
         try:
@@ -159,7 +209,7 @@ def get(key, *, cached=False, version=''):
                     if ART.get(key) != info:
                         return
                     try:
-                        cache_management.write_image(path, data)
+                        cache_management.write_image(paths[0], data)
                     except OSError:
                         pass  # A full disk need not prevent display.
                     return data

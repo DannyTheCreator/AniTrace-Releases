@@ -1,10 +1,11 @@
 import json, re, time, threading
 from email.utils import parsedate_to_datetime
 from html import unescape
-from http.client import HTTPException
+from http.client import HTTPException, HTTPSConnection, IncompleteRead, RemoteDisconnected
 from math import ceil
+from queue import Empty, Full, LifoQueue
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import Request, getproxies, urlopen
 from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor
 
@@ -14,23 +15,67 @@ import cache_management
 INFO=cache_dir('bgm')
 COVERS=cache_dir('covers')
 UA=f'{USER_AGENT} (local anime library)'
-API_UA=f'DannyTheCreator/{USER_AGENT} (https://github.com/DannyTheCreator/{APP_ID})'
+API_UA=f'DannyTheCreator/{USER_AGENT} (https://github.com/DannyTheCreator/{APP_ID}-Releases)'
 SLOTS=threading.BoundedSemaphore(3)
 locks=[threading.Lock() for _ in range(97)]
 cooldown=0
 cooldown_lock=threading.Lock()
+image_connections=LifoQueue(maxsize=8)
 
 def write(path,content):
     tmp=path.with_suffix('.%s.tmp'%threading.get_ident())
     tmp.write_bytes(content)
     tmp.replace(path)
 
+def read_limited(response,limit):
+    length=getattr(response,'length',None)
+    if length is not None and length>limit:raise ValueError('Too large')
+    data=response.read(limit+1)
+    if len(data)>limit:raise ValueError('Too large')
+    if length is not None and len(data)<length:raise IncompleteRead(data,length-len(data))
+    return data
+
+def read_cdn(url,timeout,limit):
+    """Reuse TLS only for Bangumi cover images. Each socket has one reader at a time."""
+    connection=None
+    while True:
+        try:stamp,connection=image_connections.get_nowait()
+        except Empty:break
+        image_connections.task_done()
+        if time.monotonic()-stamp<15 and connection.sock is not None:break
+        connection.close()
+        connection=None
+    reused=connection is not None
+    if not reused:connection=HTTPSConnection('lain.bgm.tv',timeout=timeout)
+    try:
+        if reused:
+            connection.timeout=timeout
+            connection.sock.settimeout(timeout)
+        connection.request('GET',url.removeprefix('https://lain.bgm.tv'),headers={'User-Agent':UA})
+        with connection.getresponse() as response:
+            if 300<=response.status<400:return None  # Use the usual redirect handling.
+            if response.status!=200:
+                raise HTTPError(url,response.status,response.reason,response.headers,None)
+            data=read_limited(response,limit)
+            if not response.will_close:
+                try:
+                    image_connections.put_nowait((time.monotonic(),connection))
+                    connection=None
+                except Full:pass
+            return data
+    except (RemoteDisconnected,BrokenPipeError,ConnectionResetError):
+        if not reused:raise
+        return None  # Stale keep-alive socket. Reopen once via urllib.
+    finally:
+        if connection is not None:connection.close()
+
 def read_url(url,timeout=9,limit=4000000):
+    if url.startswith('https://lain.bgm.tv/') and not getproxies().get('https'):
+        data=read_cdn(url,timeout,limit)
+        if data is not None:return data
     agent=API_UA if urlsplit(url).hostname=='api.bgm.tv' else UA
     with urlopen(Request(url,headers={'User-Agent':agent}),timeout=timeout) as resp:
-        data=resp.read(limit+1)
-        if len(data)>limit: raise ValueError('Too large')
-        return data
+        return read_limited(resp,limit)
 
 def retry_delay():
     return max(0,ceil(cooldown-time.monotonic()))
@@ -66,9 +111,11 @@ def basic(s):
     return dict(id=str(s['id']),pic=url.replace('/pic/cover/l/','/r/400/pic/cover/l/'),score=(s.get('rating') or {}).get('score',0),
         votes=(s.get('rating') or {}).get('total',0),summary=s.get('summary','')[:1600],
         cn=unescape(s.get('name_cn') or '').strip(),original=unescape(s.get('name') or '').strip(),
-        eps=s.get('eps') or s.get('total_episodes') or 0,platform=s.get('platform',''))
+        # total_episodes can include specials. Only an explicit episode count
+        # can correct a previously known season length.
+        eps=s.get('eps') or s.get('total_episodes') or 0,epsConfirmed=bool(s.get('eps')),platform=s.get('platform',''))
 
-def meta(key):
+def meta(key,*,known_eps=None):
     import series
     if not re.fullmatch(r'\d+',key):return {}
     file=INFO/(key+'.json')
@@ -76,11 +123,12 @@ def meta(key):
         old,stamp=series.cached(file,key,'subject')
         if old and time.time()-stamp<86400*5:
             full,updated=series.cached(series.CACHE/f'{key}-subject.json',key,'subject')
-            return full if full and updated>=stamp else old
+            current=full if full and updated>=stamp else old
+            if not series.needs_episode_check(current,known_eps):return current
         try:
             # The list, expanded card, details and artwork lookup all need the
             # very same v0 subject. Share the request and its result.
-            return series.get(key,'subject',fresh_only=True)
+            return series.get(key,'subject',fresh_only=True,known_eps=known_eps)
         except HTTPError as exc:
             if exc.code not in (404,500,502,503,504) or retry_delay():
                 return old or {}
@@ -100,13 +148,28 @@ def meta(key):
             pass
         return old or {}
 
+def valid_image(data):
+    return ((data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9'))
+            or data.startswith(b'\x89PNG\r\n\x1a\n')
+            or (data.startswith(b'RIFF') and data[8:12]==b'WEBP'
+                and int.from_bytes(data[4:8],'little')+8==len(data)))
+
+def cached_image(path,limit=4_000_000):
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size>limit:return
+        data=path.read_bytes()
+        if valid_image(data):return data
+    except FileNotFoundError:
+        pass  # A concurrent cache clear won the race.
+
 def image(key,url):
     if not key.isdigit():return
     path=COVERS/(key+'.jpg')
-    if path.exists():return path.read_bytes()
-    if not url or urlsplit(url).hostname!='lain.bgm.tv':return
+    cached=cached_image(path)
+    if cached:return cached
+    if not url or not url.startswith('https://lain.bgm.tv/'):return
     data=read_url(url,timeout=7)
-    if data.startswith((b'\xff\xd8',b'\x89PNG',b'RIFF')):
+    if valid_image(data):
         cache_management.write_image(path,data)
         return data
 

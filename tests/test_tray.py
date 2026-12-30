@@ -1,6 +1,7 @@
 """Check the optional source tray's server lifetime without a GUI or real downloads."""
 from http.client import HTTPConnection
 import json
+from pathlib import Path
 import runpy
 import sys
 import unittest
@@ -14,10 +15,28 @@ class TrayTests(unittest.TestCase):
     def setUp(self):
         entry = runpy.run_path(str(server.ROOT/'后台运行放課後.pyw'))
         self.serve = entry['serve']
+        self.open_existing = entry['open_existing']
         self.stop_tray = entry['stop_tray']
         self.covers = self.enterContext(patch.object(server, 'auto_covers'))
         self.browser = self.enterContext(patch('webbrowser.open'))
         self.enterContext(patch.object(server, 'PORT', 0))
+
+    def test_reopen_without_loading_catalog_and_reject_other_listeners(self):
+        client = Mock()
+        reply = client.getresponse.return_value
+        reply.status = 200
+        with patch('http.client.HTTPConnection', return_value=client), patch.dict(sys.modules, server=None):
+            for content in (b'{"app":"other"}', b'invalid', b'{}'):
+                reply.read.return_value = content
+                self.assertFalse(self.open_existing(41234))
+            client.request.side_effect = TimeoutError()
+            self.assertFalse(self.open_existing(41234))
+            self.browser.assert_not_called()
+            client.request.side_effect = None
+            reply.read.return_value = json.dumps(server.PING).encode()
+            self.assertTrue(self.open_existing(41234))
+            self.browser.assert_called_once_with('http://127.0.0.1:41234/')
+            self.assertEqual(client.close.call_count, 5)
 
     def test_one_listener_until_tray_exits_and_duplicate_opens_browser(self):
         def while_running(url):
@@ -104,3 +123,50 @@ class TrayTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 self.stop_tray(8756)
             self.assertEqual(api.OpenProcess.return_value.Close.call_count, 3)
+
+
+class BrowserLauncherTests(unittest.TestCase):
+    def test_chrome_receives_only_the_loopback_url_and_default_browser_is_the_fallback(self):
+        import desktop
+        url='http://127.0.0.1:42199/'
+        chrome=Path('Program Files/Google/Chrome/Application/chrome.exe')
+        with patch.object(desktop,'find_chrome',return_value=chrome) as find, \
+                patch.object(desktop.os,'startfile',create=True) as start:
+            desktop.open_browser(url)
+            start.assert_called_once_with(str(chrome),'open',url,str(chrome.parent))
+            start.reset_mock()
+            start.side_effect=[OSError('Chrome moved'),None]
+            with self.assertLogs(level='WARNING'):
+                desktop.open_browser(url)
+            self.assertEqual(start.call_count,2)
+            start.assert_called_with(url)
+            find.return_value=None
+            start.reset_mock(side_effect=True)
+            desktop.open_browser(url)
+            start.assert_called_once_with(url)
+
+    def test_second_launch_reuses_the_owner_instead_of_guessing_the_port(self):
+        import desktop
+        api,event,gui=Mock(),Mock(),Mock()
+        with patch.dict(sys.modules,win32api=api,win32event=event,win32gui=gui), \
+                patch.object(desktop.time,'sleep') as pause:
+            api.GetLastError.return_value=0
+            self.assertFalse(desktop.activate_existing())
+            gui.FindWindow.assert_not_called()
+            api.GetLastError.return_value=183
+            gui.FindWindow.side_effect=[0,0,301]
+            self.assertTrue(desktop.activate_existing())
+            pause.assert_called_once()
+            gui.PostMessage.assert_called_once_with(301,desktop.OPEN_BROWSER,0,0)
+            gui.FindWindow.assert_called_with(desktop.DESKTOP_TRAY,None)
+            gui.SetForegroundWindow.assert_not_called()
+
+    def test_upgrade_respects_a_running_legacy_window(self):
+        import desktop
+        api,event,gui=Mock(),Mock(),Mock()
+        with patch.dict(sys.modules,win32api=api,win32event=event,win32gui=gui):
+            api.GetLastError.return_value=183
+            gui.FindWindow.side_effect=[0,41]
+            self.assertTrue(desktop.activate_existing())
+            gui.SetForegroundWindow.assert_called_once_with(41)
+            gui.PostMessage.assert_not_called()

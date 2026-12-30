@@ -1,5 +1,6 @@
 """Search the public release feeds on demand. Never execute a download."""
 import base64, re, json, time, threading, socket
+from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
 from http.client import HTTPException
 import xml.etree.ElementTree as xml
@@ -12,6 +13,7 @@ CACHE={}
 CACHE_LOCK=threading.Lock()
 SLOTS=threading.BoundedSemaphore(6)
 FEED_ERRORS=(OSError,ValueError,xml.ParseError,HTTPException)
+DISPLAY_ZONE=timezone(timedelta(hours=8))
 
 def error_code(exc):
     if isinstance(exc,HTTPError):return 'http_'+str(exc.code)
@@ -25,6 +27,14 @@ class SourceError(Exception):
     def __init__(self,direct,mirror):
         self.errors={'direct':error_code(direct),'mirror':error_code(mirror)}
         super().__init__(self.errors)
+
+class MirrorRows(list):
+    """Preserve the reason for switching sources even when the mirror is empty."""
+    def __init__(self,rows,direct):
+        super().__init__(rows)
+        self.direct_error=error_code(direct)
+        for row in self:
+            row.update(mirror='garden',directError=self.direct_error)
 
 SITES={
     'dmhy':dmhy.RSS,
@@ -48,10 +58,26 @@ def clean_magnet(url):
     return 'magnet:?'+urlencode(pairs,safe=':')
 
 def format_size(size):
+    if isinstance(size,bool) or len(str(size))>32:return ''
     if not str(size).isdigit():return size or ''
+    if not str(size).isascii() or len(str(size))>18:return ''
     if int(size)<=1:return ''  # DMHY uses length="1" when the size is unknown.
     m=int(size)/1048576
     return f'{m:.0f} MiB' if m<1024 else f'{m/1024:.2f} GiB'
+
+def release_date(value):
+    """Mikan's local timestamps, ISO UTC and RFC 2822 feeds share a display date."""
+    if not isinstance(value,str) or not value:return ''
+    try:
+        try:
+            stamp=datetime.fromisoformat(value)
+            if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=DISPLAY_ZONE)
+        except ValueError:
+            stamp=parsedate_to_datetime(value)
+            if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone.utc)
+        return stamp.astimezone(DISPLAY_ZONE).date().isoformat()
+    except (TypeError,ValueError,OverflowError):
+        return ''
 
 def mikan_hash(item,enclosure):
     # Both the episode URL and the torrent filename carry the BTIH.
@@ -76,7 +102,7 @@ def parse(site,body,provider=None):
             date=it.get('date') or it.get('createdAt') or ''
             size=it.get('size')
             yield (it['title'].strip(),it.get('magnet'),format_size(size) if isinstance(size,(str,int)) else '',
-                   date[:10] if isinstance(date,str) else '',group if isinstance(group,str) else '',it.get('provider'))
+                   release_date(date),group if isinstance(group,str) else '',it.get('provider'))
         return
     if site not in SITES or b'<!DOCTYPE' in body.upper():raise ValueError()
     root=xml.fromstring(body)
@@ -91,7 +117,7 @@ def parse(site,body,provider=None):
             if not info_hash:continue
             uri='magnet:?'+urlencode({'xt':'urn:btih:'+info_hash,'dn':title})
             size=format_size(attrs.get('length') or it.findtext('{*}torrent/{*}contentLength'))
-            date=(it.findtext('{*}torrent/{*}pubDate') or it.findtext('pubDate',''))[:10]
+            date=release_date(it.findtext('{*}torrent/{*}pubDate') or it.findtext('pubDate',''))
         else:
             if site=='dmhy':
                 uri=attrs.get('url','')
@@ -99,8 +125,7 @@ def parse(site,body,provider=None):
             else:
                 uri='magnet:?'+urlencode({'xt':'urn:btih:'+it.findtext('{*}infoHash',''),'dn':title,'tr':'http://nyaa.tracker.wf:7777/announce'})
                 size=it.findtext('{*}size','')
-            try:date=parsedate_to_datetime(it.findtext('pubDate')).date().isoformat()
-            except (ValueError,TypeError):date=''
+            date=release_date(it.findtext('pubDate'))
         yield title,uri,size,date,'',site
 
 def fetch_rows(site,url,provider=None):
@@ -155,9 +180,7 @@ def search(site,a,custom='',refresh=False):
             out=fetch_rows('garden',mirror,provider='dmhy')
         except FEED_ERRORS as secondary:
             raise SourceError(direct,secondary) from secondary
-        for row in out:
-            row['mirror']='garden'
-            row['directError']=error_code(direct)
+        out=MirrorRows(out,direct)
         mirrored=True
     with CACHE_LOCK:
         # A slow fallback must not replace a successful direct retry for the same title.

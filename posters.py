@@ -12,6 +12,7 @@ import time
 from urllib.error import HTTPError
 
 import bangumi
+from bangumi import cached_image, valid_image
 import cache_management
 from app_paths import cache_dir
 
@@ -72,23 +73,14 @@ def original_url(key, url):
     if url == f'https://api.bgm.tv/v0/subjects/{key}/image?type=common':
         return url.replace('?type=common', '?type=large')
 
-def valid_image(data):
-    return ((data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9'))
-            or data.startswith(b'\x89PNG\r\n\x1a\n')
-            or (data.startswith(b'RIFF') and data[8:12] == b'WEBP'))
+def cached_preview(key):
+    name = key + '.jpg'
+    return cached_image(THUMBS / name) or cached_image(bangumi.COVERS / name)
 
 def cached_original(key):
     if not key.isdigit():
         return
-    path = ORIGINALS / (key + '.jpg')
-    try:
-        if not path.is_symlink() and path.is_file() and path.stat().st_size <= ORIGINAL_LIMIT:
-            data = path.read_bytes()
-            if valid_image(data):
-                return data
-    except FileNotFoundError:
-        # A clear may have finished between the directory check and the read.
-        pass
+    return cached_image(ORIGINALS / (key + '.jpg'), ORIGINAL_LIMIT)
 
 def cover(key, url, *, original=False, improve=None):
     """A changed original URL can be checked against the last good file before replacing it."""
@@ -106,8 +98,10 @@ def cover(key, url, *, original=False, improve=None):
             url = original_url(key, url)
             if not url:
                 return
-        elif path.is_file():
-            return path.read_bytes()
+        else:
+            cached = cached_image(path)
+            if cached:
+                return cached
         if retry_after.get(retry_key, 0) > time.monotonic():
             return
         try:
@@ -137,13 +131,13 @@ def cover(key, url, *, original=False, improve=None):
 def thumbnail(key, url, timeout=4, reader=None):
     if not key.isdigit():
         return
-    path = local(key)
-    if path.is_file():
-        return path.read_bytes()
+    cached = cached_preview(key)
+    if cached:
+        return cached
     with locks[int(key) % len(locks)]:
-        path = local(key)
-        if path.exists():
-            return path.read_bytes()
+        cached = cached_preview(key)
+        if cached:
+            return cached
         tail = url.removeprefix(RESIZED).removeprefix(ORIGINAL)
         if not SUFFIX.fullmatch(tail) or max(retry_after.get(key, 0), cooldown) > time.monotonic():
             return
@@ -152,7 +146,7 @@ def thumbnail(key, url, timeout=4, reader=None):
                 if cooldown > time.monotonic():
                     return
                 data = (reader or bangumi.read_url)(SMALL + tail, timeout=timeout, limit=600_000)
-            if data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9'):
+            if valid_image(data):
                 cache_management.write_image(THUMBS / (key + '.jpg'), data)
                 return data
         except HTTPError as err:

@@ -3,6 +3,9 @@ import gzip
 from hashlib import sha256
 from http.client import HTTPConnection, IncompleteRead
 from io import BytesIO
+from queue import LifoQueue
+from ssl import SSLEOFError, SSLCertVerificationError
+from urllib.error import HTTPError, URLError
 import json
 from pathlib import Path
 import tempfile
@@ -37,6 +40,7 @@ class OriginalsTest(unittest.TestCase):
         self.worker = preload.Preloader(catalog, lambda: None)
         self.enterContext(patch.multiple(server, CAT=catalog, auto_covers=self.worker, USER_DATA=root,
                                          ART=root/'art', NEXT_CHECK=float('inf')))
+        self.read_url = bangumi.read_url
         self.fetch = self.enterContext(patch.object(bangumi, 'read_url', return_value=self.jpeg))
         self.http = self.enterContext(server.LocalServer(('127.0.0.1', 0), server.Handler))
         thread = threading.Thread(target=self.http.serve_forever, args=(.02,), daemon=True)
@@ -112,6 +116,97 @@ class OriginalsTest(unittest.TestCase):
         self.assertEqual(self.get('/keyart/123?v='+row['keyArt']['version'])[2],new)
         self.assertEqual(path.read_bytes(),new)
 
+    def test_crop_controls_frame_width_and_exposes_independent_tile_position(self):
+        _, fetch, spec = self.install_visual()
+        spec.update(w=1920, h=1080, crop=[61, 0, 39, 100], tile=True, tileX=0, tileY=63, tileWidth=75)
+        row = json.loads(gzip.decompress(self.get('/api/catalog')[2]))[0]
+        self.assertEqual(row['keyArt']['frame'], 134)
+        self.assertEqual(row['keyArt']['tileX'], 0)
+        self.assertEqual(row['keyArt']['tileY'], 63)
+        self.assertEqual(row['keyArt']['tileWidth'], 75)
+        self.assertEqual(row['keyArt']['y'], 34)
+        spec['frame'] = 126
+        self.assertEqual(hero_art.frame_width(spec), 126)
+        fetch.assert_not_called()
+
+    def test_preloaded_version_can_coexist_with_an_older_file_and_clear_normally(self):
+        path, fetch, spec = self.install_visual()
+        path.write_bytes(b'previous version')
+        prefix = spec['sha256'][:16]
+        new = path.with_name('123.'+prefix+'.hero')
+        user_file = path.with_name('123.notes.hero')
+        user_file.write_bytes(b'unrelated')
+        new.write_bytes(fetch.return_value)
+        self.assertTrue(server.local_artwork('123')['cachedKeyArt'])
+        self.assertEqual(self.get('/keyart/123?v='+prefix+'&cached=1')[2], fetch.return_value)
+        self.assertEqual(path.read_bytes(), b'previous version')
+        new.write_bytes(b'changed')
+        self.assertEqual(self.get('/keyart/123?v='+prefix+'&cached=1')[0], 404)
+        fetch.assert_not_called()
+        cleared = cache_management.manage(self.worker, dict(action='clear', scope='originals'))
+        self.assertEqual(cleared['deleted']['count'], 2)
+        self.assertEqual(user_file.read_bytes(), b'unrelated')
+
+    def test_damaged_version_does_not_mask_an_identical_reviewed_copy_offline(self):
+        path, fetch, spec = self.install_visual()
+        prefix = spec['sha256'][:16]
+        replacement = path.with_name('123.'+prefix+'.hero')
+        path.write_bytes(fetch.return_value)
+        for data in (b'', self.jpeg):
+            replacement.write_bytes(data)
+            self.assertTrue(server.local_artwork('123')['cachedKeyArt'])
+            self.assertEqual(self.get('/keyart/123?v='+prefix+'&cached=1')[2], fetch.return_value)
+            self.assertEqual(replacement.read_bytes(), data)
+        path.write_bytes(b'wrong season')
+        self.assertEqual(self.get('/keyart/123?cached=1')[0], 404)
+        fetch.assert_not_called()
+
+    def test_catalog_ignores_empty_files_and_oversized_visuals(self):
+        path, fetch, spec = self.install_visual()
+        for file in (self.original, self.thumb, path):
+            file.write_bytes(b'')
+        def catalog():
+            return json.loads(gzip.decompress(self.get('/api/catalog')[2]))[0]
+        row = catalog()
+        self.assertFalse(row.get('cachedOriginal'))
+        self.assertFalse(row['cachedThumb'])
+        self.assertFalse(row['keyArt']['cached'])
+        path.write_bytes(fetch.return_value)
+        self.original.write_bytes(self.jpeg)
+        self.thumb.write_bytes(self.jpeg)
+        with patch.object(hero_art,'LIMIT',1),patch.object(posters,'ORIGINAL_LIMIT',1):
+            row = catalog()
+            self.assertFalse(row.get('cachedOriginal'))
+            self.assertFalse(row['keyArt']['cached'])
+        row = catalog()
+        self.assertTrue(row['keyArt']['cached'])
+        self.assertTrue(row['cachedOriginal'])
+        self.assertTrue(row['cachedThumb'])
+        fetch.assert_not_called()
+
+    def test_unreadable_image_cache_does_not_block_the_catalog(self):
+        with patch.object(cache_management,'image_entries',side_effect=PermissionError):
+            row = json.loads(gzip.decompress(self.get('/api/catalog')[2]))[0]
+        self.assertEqual(row['id'],'123')
+        self.assertFalse(row['cachedThumb'])
+        self.assertFalse(row.get('cachedOriginal'))
+
+    def test_exact_scene_bytes_serve_as_reviewed_art_offline(self):
+        from tests.test_scene_art import jpeg
+        path, fetch, spec = self.install_visual()
+        data = jpeg(2400,1500)
+        spec['sha256'] = sha256(data).hexdigest()
+        scene = path.with_suffix('.scene')
+        scene.write_bytes(json.dumps(spec).encode()+b'\n'+data)
+        row = json.loads(gzip.decompress(self.get('/api/catalog')[2]))[0]
+        self.assertTrue(row['keyArt']['cached'])
+        self.assertTrue(server.local_artwork('123')['cachedKeyArt'])
+        self.assertEqual(self.get('/keyart/123?cached=1')[2], data)
+        self.assertFalse(path.exists())
+        scene.write_bytes(json.dumps(spec).encode()+b'\n'+jpeg(2200,1500))
+        self.assertEqual(self.get('/keyart/123?cached=1')[0], 404)
+        fetch.assert_not_called()
+
     def test_official_visual_never_takes_a_url_from_the_client(self):
         _, fetch, spec = self.install_visual()
         for url in ('/keyart/999', '/keyart/123/../123', '/keyart/123.jpg',
@@ -150,6 +245,48 @@ class OriginalsTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     hero_art.download(invalid)
             fetch.assert_not_called()
+
+    def test_official_download_retries_transient_tls_eof_but_never_rejected_requests(self):
+        url='https://studio.example/art.jpg'
+        with patch.object(hero_art,'build_opener') as build:
+            fetch=build.return_value.open
+            stream=BytesIO(self.jpeg)
+            stream.length=None
+            fetch.side_effect=[URLError(SSLEOFError()),stream]
+            self.assertEqual(hero_art.download(url),self.jpeg)
+            self.assertEqual(fetch.call_count,2)
+            for error in (HTTPError(url,429,'limit',{},None),URLError(SSLCertVerificationError())):
+                fetch.reset_mock()
+                fetch.side_effect=error
+                with self.assertRaises(URLError):
+                    hero_art.download(url)
+                fetch.assert_called_once()
+
+    def test_cover_connections_reuse_only_complete_responses_and_honor_proxies(self):
+        url=posters.SMALL+self.tail
+        def response(length):
+            stream=BytesIO(self.jpeg)
+            stream.length=length
+            stream.status=200
+            stream.will_close=False
+            return stream
+        connections=LifoQueue(1)
+        with patch.object(bangumi,'image_connections',connections), \
+                patch.object(bangumi,'HTTPSConnection') as connect, \
+                patch.object(bangumi,'getproxies',return_value={}) as proxies, \
+                patch.object(bangumi,'urlopen',return_value=response(len(self.jpeg))) as urllib:
+            connection=connect.return_value
+            connection.getresponse.side_effect=[response(len(self.jpeg)),response(len(self.jpeg)+1)]
+            self.assertEqual(self.read_url(url),self.jpeg)
+            with self.assertRaises(IncompleteRead):
+                self.read_url(url)
+            connect.assert_called_once_with('lain.bgm.tv',timeout=9)
+            connection.close.assert_called_once()
+            self.assertTrue(connections.empty())
+            proxies.return_value={'https':'http://example.invalid:8080'}
+            self.assertEqual(self.read_url(url),self.jpeg)
+            urllib.assert_called_once()
+            connect.assert_called_once()
 
     def test_official_visual_validates_cached_and_downloaded_bytes(self):
         path, fetch, _ = self.install_visual()
@@ -276,6 +413,18 @@ class OriginalsTest(unittest.TestCase):
                 self.fetch.return_value = payload
                 self.assertEqual(self.get('/original/123')[0], 404)
                 self.assertFalse(self.original.exists())
+
+    def test_damaged_previews_recover_without_losing_a_valid_cover(self):
+        self.thumb.write_bytes(b'<html>CDN error</html>')
+        self.cover.write_bytes(self.jpeg)
+        self.assertEqual(self.get('/thumb/123'),(200,'image/jpeg',self.jpeg))
+        self.fetch.assert_not_called()
+        self.cover.write_bytes(b'\xff\xd8truncated')
+        self.assertEqual(self.get('/thumb/123'),(200,'image/jpeg',self.jpeg))
+        self.assertEqual(self.thumb.read_bytes(),self.jpeg)
+        self.assertEqual(self.get('/cover/123'),(200,'image/jpeg',self.jpeg))
+        self.assertEqual(self.cover.read_bytes(),self.jpeg)
+        self.assertEqual(self.fetch.call_count,2)
 
     def test_damaged_local_original_is_refetched(self):
         for broken in (b'', b'\xff\xd8truncated', b'<html>not an image</html>'):

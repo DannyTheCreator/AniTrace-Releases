@@ -9,7 +9,7 @@ const script=fs.readFileSync(path.join(__dirname,'..','public','showcase.js'),'u
 function example({scrollHeight=3000,reduced=false}={}){
   const app=vm.createContext({
     window:{addEventListener(){}},document:{addEventListener(){},documentElement:{scrollHeight}},
-    IntersectionObserver:class{},matchMedia:()=>({matches:reduced}),scrollY:600,innerHeight:800
+    IntersectionObserver:class{},ResizeObserver:class{},matchMedia:()=>({matches:reduced}),scrollY:600,innerHeight:800
   });
   vm.runInContext(script,app);
   function element(top,height){

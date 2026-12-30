@@ -32,11 +32,17 @@ class ReleaseTest(unittest.TestCase):
                 self.assertGreaterEqual(entry['w'], 900)
                 self.assertGreaterEqual(entry['h'], 720)
                 self.assertIsInstance(entry.get('tile', False), bool)
-                if entry.get('tile'):
-                    for field in ('page', 'url'):
-                        self.assertFalse(server.scene_art.Visuals.still(entry[field]))
+                for field in ('page', 'url'):
+                    self.assertFalse(server.scene_art.Visuals.still(entry[field]))
                 for axis in ('x', 'y'):
                     self.assertIn(entry[axis], range(101))
+                for axis in ('tileX', 'tileY'):
+                    if axis in entry:
+                        self.assertTrue(entry.get('tile'))
+                        self.assertIn(entry[axis], range(101))
+                if 'tileWidth' in entry:
+                    self.assertTrue(entry.get('tile'))
+                    self.assertIn(entry['tileWidth'], range(55, 101))
                 left, top, w, h = entry.get('crop', [0, 0, 100, 100])
                 self.assertTrue(0 <= left < left+w <= 100)
                 self.assertTrue(0 <= top < top+h <= 100)
@@ -46,9 +52,8 @@ class ReleaseTest(unittest.TestCase):
         root = server.ROOT
         name = app_info.APP_NAME
         self.assertEqual(name, '放課後')
-        # FindWindowW uses the native title when a second instance is launched.
         self.assertIn('APP_NAME as TITLE', (root / 'desktop.py').read_text('utf-8'))
-        self.assertIn(f'Text = "{name}";', (root / 'windows/Window.cs').read_text('utf-8'))
+        self.assertIn('APP_NAME', (root / 'windows_tray.py').read_text('utf-8'))
         self.assertIn(f"'ProductName','{name}'", (root / 'windows/version.txt').read_text('utf-8'))
         self.assertIn(f'aria-label="{name} 首页"', (root / 'public/index.html').read_text('utf-8'))
         self.assertIn(f'aria-label="{name}"', (root / 'public/logo.svg').read_text('utf-8'))
@@ -72,7 +77,7 @@ class ReleaseTest(unittest.TestCase):
         metadata = (root / 'windows/version.txt').read_text('utf-8')
         self.assertIn(f"'OriginalFilename','{package}.exe'", metadata)
         self.assertIn(f"'ProductVersion','{version}'", metadata)
-        self.assertIn(f'AssemblyVersion("{version}.0")', (root / 'windows/Window.cs').read_text('utf-8'))
+        self.assertIn(f"filevers=({version.replace('.', ',')},0)", metadata)
         self.assertTrue((root / 'windows/使用说明.txt').read_text('utf-8').startswith(f'{name} {version}'))
         workflow = (root / '.github/workflows/windows.yml').read_text('utf-8')
         self.assertIn(f'--title "{name} $GITHUB_REF_NAME"', workflow)
@@ -92,6 +97,11 @@ class ReleaseTest(unittest.TestCase):
             self.assertFalse(has_banner())
             image.write_bytes(b'local art')
             self.assertTrue(has_banner())
+            with patch.dict(server.OLD_BANNERS, {'400602': server.sha256(b'local art').hexdigest()}):
+                self.assertFalse(has_banner())
+                self.assertEqual(image.read_bytes(), b'local art')
+                image.write_bytes(b'replacement poster')
+                self.assertTrue(has_banner())
             self.assertNotIn('banner', sample['400602'])
             with image.open('wb') as f:
                 f.truncate(10_000_001)
@@ -107,6 +117,26 @@ class ReleaseTest(unittest.TestCase):
                 server.refresh_calendar()
                 self.assertEqual(cache.read_bytes(), snapshot)
                 self.assertTrue(server.CAT)
+
+    def test_calendar_endpoint_waits_for_the_background_refresh_and_does_not_fetch_twice(self):
+        fresh=(server.DATA/'calendar.json').read_bytes()
+        started,finish=threading.Event(),threading.Event()
+        def fetch(*args,**kwargs):
+            started.set()
+            if not finish.wait(5):raise TimeoutError
+            return fresh
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(
+                server,CALENDAR=Path(folder)/'today',HISTORY=Path(folder)/'archive',NEXT_CHECK=0,CAT={}), \
+                patch.object(server.bangumi,'read_api',side_effect=fetch) as network:
+            initial=json.loads(gzip.decompress(server.catalog_response()))
+            self.assertEqual(initial,[])
+            self.assertTrue(started.wait(3))
+            finish.set()
+            for _ in range(2):
+                response=json.loads(gzip.decompress(server.calendar_response()))
+                self.assertEqual({a['day'] for a in response['items']},set(range(1,8)))
+                self.assertGreater(response['retryAfter'],86000)
+            network.assert_called_once()
 
     def test_local_library(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(server, 'DB', Path(folder)/'test.db'), \
@@ -128,7 +158,15 @@ class ReleaseTest(unittest.TestCase):
                         client.close()
 
                 self.assertIn('<title>放課後'.encode(), request('/')[1])
+                with patch.multiple(server, DESKTOP=True, PROFILE_LABEL='本地版/桌面资料/AniTrace'):
+                    self.assertIn('data-desktop="本地版/桌面资料/AniTrace"'.encode(), request('/')[1])
+                self.assertNotIn(b'data-desktop=', request('/')[1])
                 self.assertEqual(request('/api/ping'), (200, b'{"app":"anitrace"}'))
+                with patch.object(server,'NEXT_CHECK',float('inf')):
+                    status,body=request('/api/calendar')
+                    self.assertEqual(status,200)
+                    self.assertEqual({a['day'] for a in json.loads(gzip.decompress(body))['items']},set(range(1,8)))
+                    self.assertEqual(request('/api/calendar',Host='elsewhere.test')[0],403)
                 for asset in build_windows.PUBLIC.split():
                     self.assertEqual(request('/' + asset), (200, (server.PUBLIC / asset).read_bytes()))
                 self.assertEqual(request('/browse?year=2025&tag=test'), request('/'))
@@ -157,6 +195,20 @@ class ReleaseTest(unittest.TestCase):
                 self.assertEqual(request('/api/library'), (200, b'{}'))
                 self.assertEqual(request('/api/library', entry)[0], 200)
                 self.assertEqual(json.loads(request('/api/library')[1])['400602']['progress'], 3)
+                updates={'changes':{'400602':None},'expected':{'400602':None}}
+                status,body=request('/api/library',updates)
+                self.assertEqual(status,409)
+                self.assertEqual(json.loads(body)['400602']['progress'],3)
+                self.assertEqual(request('/api/library',{'changes':entry})[0],400)
+                self.assertEqual(request('/api/library/import',entry,Origin='https://example.org')[0],403)
+                backup={'400602':None,'420628':dict(status='wish')}
+                status,body=request('/api/library/import',backup)
+                self.assertEqual(status,200)
+                self.assertEqual(json.loads(body)['imported'],['420628'])
+                self.assertEqual(json.loads(body)['records']['400602']['progress'],3)
+                with patch.object(server,'DB',Path(folder)):
+                    self.assertEqual(request('/api/library')[0],500)
+                    self.assertEqual(request('/api/library',entry)[0],500)
                 item = dict(server.CAT['400602'])
                 with patch.dict(server.CAT,{'400602':item}):
                     item.pop('day',None)

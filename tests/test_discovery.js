@@ -16,7 +16,7 @@ async function app(catalog=[],library={},clock){
     document:{getElementById:()=>target,querySelector:q=>q==='#query'?input:target,querySelectorAll:()=>[],
       addEventListener(event,fn){(events[event]??=[]).push(fn)}},
     IntersectionObserver:class{},ResizeObserver:class{},
-    fetch:async url=>({json:()=>data[url]})
+    fetch:async url=>({ok:true,json:()=>data[url]})
   });
   if(clock)ctx.Date=clock;
   const run=code=>vm.runInContext(code,ctx);
@@ -36,6 +36,151 @@ function show(id,extra={}){
   return {id,title:'番剧 '+id,year:2023,q:0,date:'2023-01-01',type:'TV',eps:12,
     tags:[],related:[],aliases:[],votes:200,pic:'https://lain.bgm.tv/'+id+'.jpg',...extra};
 }
+
+async function libraryEditor(){
+  const library={'1':{status:'watch',progress:1,note:'笔记'},'2':{status:'watch',progress:0}};
+  const result=await app([show('1',{eps:4}),show('2',{eps:0})],library);
+  const {ctx,run}=result,posts=[],notices=[];
+  let current=library;
+  const modal=run('modal');
+  Object.assign(modal,{open:false,close(){this.open=false},querySelector:()=>null});
+  Object.assign(ctx,{stripOffsets:()=>({}),render(){},toast:(message,undo)=>notices.push([message,undo]),
+    fetch:async(url,params)=>{
+      const payload=JSON.parse(params.body);
+      posts.push({url,...payload});
+      current={...current,...payload.changes};
+      for(const key in current)if(!current[key])delete current[key];
+      return {ok:true,json:()=>current};
+    }
+  });
+  return {...result,modal,posts,notices};
+}
+
+test('rapid episode clicks use each preceding result, finish only once and undo the last step',async()=>{
+  const {ctx,run,posts,notices}=await libraryEditor();
+  await Promise.all(Array.from({length:5},()=>ctx.saveProgress('1',undefined,'')));
+  assert.deepEqual(posts.map(p=>p.changes['1'].progress),[2,3,4]);
+  assert.deepEqual(posts.map(p=>p.expected['1'].progress),[1,2,3]);
+  assert.equal(run('records[1].status'),'done');
+  assert.equal(run('records[1].note'),'笔记');
+  assert.deepEqual(notices.at(-1),['已看完',true]);
+  await run("save(undo.records,'已撤销',{reverse:undo})");
+  assert.equal(run('records[1].progress'),3);
+  assert.equal(run('records[1].status'),'watch');
+  assert.equal(run('undo'),null);
+});
+
+test('mixed episode changes are ordered, including an unknown episode count',async()=>{
+  const {ctx,run,posts,modal}=await libraryEditor();
+  const writes=[ctx.saveProgress('2','42',''),ctx.saveProgress('1','3',''),ctx.saveProgress('2',undefined,'')];
+  modal.open=true;
+  modal.firstElementChild={};
+  run("bulk=true;chosen.add('1')");
+  await Promise.all(writes);
+  assert.equal(posts.length,3);
+  assert.equal(run('records[1].progress'),3);
+  assert.equal(run('records[2].progress'),43);
+  assert.equal(modal.open,true);
+  assert.equal(run("bulk&&chosen.has('1')"),true);
+});
+
+test('double clicking an absolute episode or a batch keeps the original undo point',async()=>{
+  const {ctx,run,posts}=await libraryEditor();
+  await Promise.all([ctx.saveProgress('1','3',''),ctx.saveProgress('1','3','')]);
+  assert.equal(posts.length,1);
+  assert.equal(run('undo.records[1].progress'),1);
+  const buttons=[{},{}];
+  ctx.document.querySelectorAll=()=>buttons;
+  run("bulk=true;chosen.add('1');chosen.add('2')");
+  const first=ctx.commitBatch('done');
+  assert.ok(buttons.every(b=>b.disabled));
+  await Promise.all([first,ctx.commitBatch('done')]);
+  assert.equal(posts.length,2);
+  assert.ok(buttons.every(b=>!b.disabled));
+  assert.equal(run('undo.records[1].status'),'watch');
+  assert.equal(run('undo.records[2].status'),'watch');
+  await run("save(undo.records,'已撤销',{reverse:undo})");
+  assert.equal(run('records[1].progress'),3);
+  assert.equal(run('records[2].status'),'watch');
+});
+
+test('a failed batch keeps the selection and unlocks both actions',async()=>{
+  const {ctx,run}=await libraryEditor();
+  const buttons=[{},{}];
+  ctx.document.querySelectorAll=()=>buttons;
+  run("bulk=true;chosen.add('1')");
+  const send=ctx.fetch;
+  ctx.fetch=async()=>{throw Error('offline')};
+  await ctx.commitBatch('done');
+  assert.ok(buttons.every(b=>!b.disabled));
+  assert.equal(run("bulk&&chosen.has('1')"),true);
+  ctx.fetch=send;
+  await ctx.commitBatch('wish');
+  assert.equal(run("records[1].status"),'wish');
+  assert.equal(run('bulk'),false);
+});
+
+test('a conflicting editor preserves the draft and refreshes untouched fields',async()=>{
+  const {ctx}=await libraryEditor();
+  const original={status:'watch',progress:1,note:'旧笔记',date:'',score:8};
+  const latest={...original,note:'另一窗口',progress:2,date:'2027-01-01',score:9};
+  const draft={...original,note:'草稿',score:0};
+  assert.deepEqual({...ctx.mergeDraft(original,draft,latest)},{...latest,note:'草稿',score:0});
+  assert.equal(ctx.mergeDraft(original,draft,null),draft);
+  assert.equal(ctx.mergeDraft(null,{...draft,note:''},latest).note,'另一窗口');
+  const finished={...original,progress:4,status:'done'};
+  assert.deepEqual({...ctx.mergeDraft(original,finished,latest)},{...latest,status:'done',progress:4});
+  const watch={...original,progress:3};
+  assert.deepEqual({...ctx.mergeDraft(original,watch,finished)},watch);
+});
+
+test('the conflict notice quotes the latest note literally and handles removal',async()=>{
+  const {ctx,run}=await libraryEditor();
+  run("records[1].note='<b>另一窗口</b>'");
+  const notice=ctx.recordConflict('1');
+  assert.match(notice,/&lt;b&gt;另一窗口&lt;\/b&gt;/);
+  assert.match(notice,/采用最新记录/);
+  assert.match(ctx.recordConflict('3'),/已移出收藏/);
+});
+
+test('a failed write stops queued actions and leaves the next manual retry usable',async()=>{
+  const {ctx,run,notices}=await libraryEditor();
+  const submit=ctx.fetch;
+  let calls=0;
+  ctx.fetch=async()=>{calls++;return {ok:false,status:500}};
+  await Promise.all([ctx.saveProgress('1',undefined,''),ctx.saveProgress('1',undefined,'')]);
+  assert.equal(calls,1);
+  assert.match(notices.at(-1)[0],/未能保存/);
+  assert.equal(run('records[1].progress'),1);
+  assert.equal(run('pendingWrite'),null);
+  ctx.fetch=submit;
+  await ctx.saveProgress('1',undefined,'');
+  assert.equal(run('records[1].progress'),2);
+});
+
+test('import undo uses the inserted IDs, and a later conflicting edit is preserved',async()=>{
+  const {ctx,run,notices}=await libraryEditor();
+  const saved={'1':{status:'watch',progress:2},'2':{status:'done',progress:5}};
+  let url,body;
+  ctx.fetch=async path=>{
+    url=path;
+    return {ok:true,json:()=>({records:saved,imported:['2'],invalid:0})};
+  };
+  await ctx.save({'1':{status:'wish'},'2':saved['2']},'',{importing:true});
+  assert.equal(url,'/api/library/import');
+  assert.equal(run('JSON.stringify(undo.records)'),'{"2":null}');
+  assert.match(notices.at(-1)[0],/导入 1 部，跳过 1 部/);
+  const latest={...saved,'2':{...saved['2'],note:'新笔记'}};
+  ctx.fetch=async(path,params)=>{
+    body=JSON.parse(params.body);
+    return {status:409,ok:false,json:()=>latest};
+  };
+  await run("save(undo.records,'已撤销',{reverse:undo})");
+  assert.deepEqual(body,{changes:{'2':null},expected:{'2':saved['2']}});
+  assert.equal(run('records[2].note'),'新笔记');
+  assert.equal(run('undo'),null);
+  assert.match(notices.at(-1)[0],/未生效/);
+});
 
 test('ratings include both 6 and 8 in the neutral range and prefer a personal score',async()=>{
   const {ctx:{previewRating}}=await app();
@@ -854,6 +999,188 @@ test('only reviewed cached key art replaces a landscape tile, never a chart post
   assert.match(ctx.filmCard(a,'picked'),/data-banner="106207"/);
 });
 
+test('positions are relative to the usable art, including when the title panel is on the left',async()=>{
+  const a=show('42',{keyArt:{version:'reviewed',frame:134,x:50,y:75,crop:[60,10,40,80],
+    tile:true,tileX:0,tileY:25,cached:true}});
+  const {ctx}=await app([a]);
+  assert.equal(ctx.keyPosition(a.keyArt),'80% 70%');
+  assert.equal(ctx.keyPosition(a.keyArt,true),'60% 30%');
+  assert.match(ctx.inspectorArt(a),/--key-position:80% 70%/);
+  assert.match(ctx.tileImage(a),/--key-position:60% 30%/);
+  assert.match(ctx.tileImage(a,true),/--key-position:60% 30%/);
+  assert.match(ctx.previewStill(a),/object-position:60% 30%/);
+  assert.equal(ctx.keyPosition({...a.keyArt,crop:undefined},true),'0% 25%');
+});
+
+test('a tall pair of leads can keep more height on the shelf without changing other frames',async()=>{
+  const a=show('42',{score:8,keyArt:{version:'pair',frame:128,x:50,y:37,crop:[0,0,40,100],
+    tile:true,tileY:52,tileWidth:73,cached:true}});
+  const {ctx}=await app([a]);
+  const card=ctx.tileImage(a);
+  assert.match(card,/class="framedTile".*--portrait-width:73%/);
+  assert.match(card,/--key-position:20% 52%/);
+  assert.match(card,/data-pending-src="\/keyart\/42\?v=pair&amp;cached=1"/);
+  assert.doesNotMatch(card,/\ssrc=/);
+  assert.doesNotMatch(ctx.tileImage(a,true)+ctx.inspectorArt(a)+ctx.filmCard(a,'annual'),/framedTile/);
+  a.keyArt.cached=false;
+  assert.doesNotMatch(ctx.tileImage(a),/framedTile|\/keyart\//);
+});
+
+test('small previews smooth the local original at device density and keep its crop',async()=>{
+  const {ctx}=await app();
+  let desktop=true,draws=0,lost;
+  ctx.matchMedia=()=>({matches:desktop});
+  ctx.window.devicePixelRatio=1.25;
+  const image={clientWidth:320,clientHeight:180,naturalWidth:1920,naturalHeight:1080,
+    style:{cssText:'--key-position:75% 34%;--portion-x:0.5'},after(el){this.nextElementSibling=el}};
+  const context={drawImage(src,x,y,w,h){
+    assert.equal(src,image);
+    assert.equal(this.imageSmoothingQuality,'high');
+    assert.deepEqual([x,y,w,h],[0,0,400,225]);
+    draws++;
+  }};
+  ctx.document.createElement=type=>{
+    assert.equal(type,'canvas');
+    return {style:{},setAttribute(){},getContext:()=>context,matches:q=>q==='.tilePreview',
+      addEventListener(name,fn){if(name==='contextlost')lost=fn},
+      remove(){image.nextElementSibling=null}};
+  };
+  ctx.sampleTile(image);
+  assert.equal(image.nextElementSibling.style.cssText,image.style.cssText);
+  ctx.sampleTile(image);
+  assert.equal(draws,1);
+  lost();
+  assert.equal(image.nextElementSibling,null);
+  ctx.sampleTile(image);
+  ctx.window.devicePixelRatio=4;
+  ctx.sampleTile(image);
+  assert.equal(image.nextElementSibling,null);
+  ctx.window.devicePixelRatio=1.25;
+  desktop=false;
+  ctx.sampleTile(image);
+  assert.equal(draws,2);
+  assert.equal(image.naturalWidth,1920);
+});
+
+test('visible desktop tiles upgrade two at a time and respect bandwidth and cache changes',async()=>{
+  const items=['1','2','3'].map(id=>show(id,{keyArt:{tile:true,version:id}}));
+  const {ctx,run}=await app(items);
+  const decoders=[];
+  ctx.Image=class{decode(){const d=Promise.withResolvers();decoders.push(d);return d.promise}};
+  ctx.window.navigator={onLine:true,connection:{saveData:true}};
+  ctx.window.matchMedia=()=>({matches:true});
+  run("for(const a of all)landscapeCards.add({isConnected:true,dataset:{id:a.id}})");
+  ctx.upgradeLandscapes();
+  assert.equal(decoders.length,0);
+  ctx.window.navigator.connection.saveData=false;
+  ctx.window.matchMedia=()=>({matches:false});
+  ctx.upgradeLandscapes();
+  assert.equal(decoders.length,0);
+  ctx.window.matchMedia=()=>({matches:true});
+  run("coverMode='standard'");
+  ctx.upgradeLandscapes();
+  assert.equal(decoders.length,0);
+  run("coverMode='smart'");
+  ctx.upgradeLandscapes();
+  ctx.upgradeLandscapes();
+  assert.equal(decoders.length,2);
+  decoders[0].resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(decoders.length,3);
+  assert.equal(items[0].keyArt.cached,true);
+  ctx.forgetScenes();
+  decoders[1].resolve();
+  decoders[2].reject(new Error('image unavailable'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(!!items[1].keyArt.cached,false);
+  assert.equal(!!items[2].keyArt.cached,false);
+  assert.equal(run('landscapeRequests.size'),0);
+});
+
+test('detail posters sample at physical size, replace stale pixels and keep the zoom source',async()=>{
+  const {ctx,run,events}=await app();
+  const original='http://127.0.0.1:8756/original/517057';
+  const image={clientWidth:234,clientHeight:330,naturalWidth:1445,naturalHeight:2048,
+    isConnected:true,currentSrc:original,dataset:{cover:'517057'},style:{cssText:''},
+    matches:q=>q.includes('.titlePoster'),after(node){this.nextElementSibling=node}};
+  ctx.location={origin:'http://127.0.0.1:8756'};
+  ctx.matchMedia=()=>({matches:true});
+  ctx.window.devicePixelRatio=1.5;
+  const observed=[],draws=[];
+  run('tileSizes').unobserve=()=>{};
+  Object.assign(run('visibleTiles'),{observe:im=>observed.push(im),unobserve(){}});
+  ctx.document.createElement=()=>({
+    style:{},setAttribute(){},addEventListener(){},matches:q=>q==='.tilePreview',
+    remove(){image.nextElementSibling=null},
+    getContext:()=>({drawImage(...args){draws.push(args)}})
+  });
+  ctx.watchPosterSample(image);
+  assert.deepEqual(observed,[image]);
+  const box={width:234,height:330};
+  ctx.sampleTile(image,box);
+  const canvas=image.nextElementSibling;
+  assert.deepEqual([canvas.width,canvas.height],[351,495]);
+  const [source,x,y,w,h]=draws[0];
+  assert.equal(source,image);
+  assert.equal(x,0);
+  assert.equal(2*y+h,495);
+  assert.equal(w,351);
+  assert.equal(image.currentSrc,original);
+  image.currentSrc=original+'?cached=1';
+  ctx.watchPosterSample(image);
+  assert.equal(image.nextElementSibling,null);
+  ctx.sampleTile(image,box);
+  assert.equal(draws.length,2);
+  for(const handler of events.error)handler({target:image});
+  assert.equal(image.nextElementSibling,null);
+  image.naturalWidth=400;image.naturalHeight=567;
+  ctx.sampleTile(image,box);
+  assert.equal(draws.length,2);
+});
+
+test('the first successful visual refreshes visible tiles and keeps offscreen copies lazy',async()=>{
+  const a=show('42',{keyArt:{version:'reviewed',frame:134,x:50,y:10,tile:true}});
+  const {ctx}=await app([a]);
+  const frame=(lazy=false,rank=false)=>({innerHTML:'old',closest:()=>rank,matches:()=>false,
+    querySelector:q=>q==='[data-pending-src]'&&lazy});
+  const visible=frame(),pending=frame(true),chart=frame(false,true),starts=[];
+  ctx.document.querySelectorAll=()=>[visible,pending,chart];
+  ctx.startPoster=node=>starts.push(node);
+  ctx.markKeyArtCached(a);
+  ctx.markKeyArtCached(a);
+  assert.deepEqual(starts,[visible]);
+  assert.match(visible.innerHTML,/data-tile-art="42"/);
+  assert.match(pending.innerHTML,/data-pending-src="\/keyart\/42\?v=reviewed&amp;cached=1"/);
+  assert.equal(chart.innerHTML,'old');
+});
+
+test('file-specific framing follows the original cover and is not inherited by another visual',async()=>{
+  const {ctx,run}=await app([show('486347')]);
+  const files=JSON.parse(fs.readFileSync(path.join(root,'data','posters.json')));
+  const positions=run('Object.entries(coverPositions)');
+  for(const [file,hint] of positions){
+    const id=file.split('_')[0],values=Array.isArray(hint)?hint:[hint];
+    assert.ok(files[id]?.endsWith('/'+file+'.jpg'),file);
+    assert.ok(values.length===1||values.length===2);
+    assert.ok(values.every(n=>Number.isInteger(n)&&n>=0&&n<=100),file);
+    if(values.length===2)assert.ok(values[1]>0);
+  }
+  const [file,y]=positions.find(([,v])=>typeof v==='number');
+  const id=file.split('_')[0],a=show(id,{pic:'https://lain.bgm.tv/r/400/pic/cover/l/'+files[id]});
+  assert.equal(ctx.posterPosition(a),y);
+  assert.equal(ctx.posterPosition({...a,pic:'https://lain.bgm.tv/'+id+'_new.jpg'}),undefined);
+  ctx.location={origin:'http://local'};
+  ctx.sampleCrop=(_img,ratio)=>ratio===1.5?71:10;
+  const scene={dataset:{scene:'486347'},closest:()=>null};
+  const image={currentSrc:'http://local/scene/486347?v=other',dataset:{sceneArt:'486347'},
+    naturalWidth:1200,naturalHeight:1800,clientWidth:750,clientHeight:500,
+    style:{setProperty(k,v){this[k]=v}}};
+  ctx.framePoster(image,scene);
+  assert.equal(image.style['--crop'],'71%');
+  assert.match(ctx.filmCard(show('486347'),'picked'),/--tile-crop:5%/);
+  assert.equal(run('measuredCrops.size'),0);
+});
+
 test('a stale tile cache uses the framed main poster without disabling a future billboard download',async()=>{
   const a=show('173849',{keyArt:{tile:true,cached:true,version:'v1',x:50,y:38}});
   const {ctx,events}=await app([a]);
@@ -1338,6 +1665,13 @@ test('editor progress fills a known total, permits corrections, and leaves unkno
   assert.equal(elements.progress.value,11);
   assert.equal(elements.progress.max,99999);
   assert.equal(elements.status.value,'done');
+  form.baseRecord={status:'done',progress:13};
+  elements.progress.value=13;
+  ctx.syncProgress(form,item);
+  assert.equal(elements.progress.value,13);
+  assert.equal(elements.progress.max,13);
+  ctx.syncProgress(form,item,true);
+  assert.equal(elements.progress.value,12);
 });
 
 test('work info merges related titles and excludes the current, duplicate and unavailable items',async()=>{

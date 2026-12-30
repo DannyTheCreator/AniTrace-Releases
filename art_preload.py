@@ -67,24 +67,40 @@ def source(item):
 
 def stamp(path):
     """Tie progress to the actual file and the reviewed artwork version."""
-    if path.suffix == '.hero' and path.stem not in hero_art.ART:
-        return ''
+    key = cache_management.image_key(path)
+    entry = hero_art.ART.get(key)
+    if path.suffix == '.hero':
+        if not entry or path.stem not in (key, hero_art.versioned_stem(key, entry)):
+            return ''
     # Old checkpoints may count a background or a text layer as a finished
     # visual. Check the small source header before trusting that record.
     if path.suffix == '.scene' and not scene_art.read(path, header_only=True):
         return ''
     stat = path.stat()
-    version = hero_art.ART.get(path.stem, {}).get('sha256', '')[:16]
+    version = entry['sha256'][:16] if entry else ''
     return f'{path.suffix}:{stat.st_size}:{stat.st_mtime_ns}:{version}'
+
+
+def cache_path(key, suffix):
+    entry = hero_art.ART.get(key)
+    if suffix == '.hero' and entry:
+        scene = posters.ORIGINALS / (key + '.scene')
+        if hero_art.matches_scene(entry, scene_art.catalog_entry(scene)):
+            return scene
+        return hero_art.local_path(key, entry)
+    return posters.ORIGINALS / (key + suffix)
 
 
 def current_file(key):
     for suffix in ('.hero', '.scene', '.jpg'):
-        path = posters.ORIGINALS / (key + suffix)
-        if path.is_file() and not path.is_symlink():
-            mark = stamp(path)
-            if mark:
-                return mark
+        try:
+            path = cache_path(key, suffix)
+            if path.is_file() and not path.is_symlink():
+                mark = stamp(path)
+                if mark:
+                    return mark
+        except FileNotFoundError:
+            continue  # A cache clear can race a scan.
     return ''
 
 
@@ -210,11 +226,14 @@ class ArtworkPreloader:
         now = time.time()
         files = {}
         for path, _ in cache_management.images(posters.ORIGINALS, ('.jpg', '.scene', '.hero')):
-            if path.stem in self.catalog:
+            key = cache_management.image_key(path)
+            if key in self.catalog:
                 try:
                     mark = stamp(path)
                     if mark:
-                        files.setdefault(path.stem, {})[path.suffix] = mark
+                        local = files.setdefault(key, {})
+                        if path.suffix not in local or path.stem != key:
+                            local[path.suffix] = mark
                 except FileNotFoundError:
                     continue
         rows = {}
@@ -223,6 +242,8 @@ class ArtworkPreloader:
             key = item['id']
             local = files.get(key, {})
             mark = local.get('.hero') or local.get('.scene') or local.get('.jpg', '')
+            if '.hero' in local and '.scene' in local:
+                mark = current_file(key)
             row = None if key in changed else saved.get(key)
             if row and row[2] == record_stamp(key, mark) and (mark or row[0] != 'hd'):
                 rows[key] = row
@@ -241,7 +262,7 @@ class ArtworkPreloader:
                 # a previously collected ordinary poster is already sharp.
                 try:
                     if key in hero_art.ART:
-                        if '.hero' in local and hero_art.get(key, cached=True):
+                        if ('.hero' in local or '.scene' in local) and hero_art.get(key, cached=True):
                             rows[key] = ['hd', ceil(now + scene_art.WEEK), mark]
                     elif '.scene' in local:
                         path = posters.ORIGINALS / (key + '.scene')
@@ -319,7 +340,7 @@ class ArtworkPreloader:
                 return
         if suffix == '.jpg' and not sharp(data):
             return
-        path = posters.ORIGINALS / (key + suffix)
+        path = cache_path(key, suffix)
         try:
             mark = stamp(path)
             if not mark:
@@ -378,7 +399,7 @@ class ArtworkPreloader:
             if result == 'retry' and previous and previous[0] == 'hd' and previous[2] == mark:
                 result = 'hd'
             due = ceil(time.time() + delay)
-        elif mark.startswith('.scene:'):
+        elif mark.startswith('.scene:') and key not in hero_art.ART:
             try:
                 checked = (posters.ORIGINALS / (key + '.scene')).stat().st_mtime
             except OSError:

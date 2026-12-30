@@ -46,9 +46,9 @@ jobs:
         run: |
           python -m venv .build-env
           .\.build-env\Scripts\python.exe -m pip install -r requirements-build.txt
-      - name: Package desktop application
+      - name: Package Windows browser launcher
         run: .\.build-env\Scripts\python.exe -B -X utf8 build_windows.py
-      - name: Check version and test isolated desktop profile
+      - name: Check version, tray and Chrome with an isolated profile
         run: |
           $exe = Get-Item .\dist\放課後-*-win-x64.exe -ErrorAction Stop
           if ($exe.Count -ne 1 -or $exe.VersionInfo.ProductName -cne '放課後') {
@@ -87,5 +87,5 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "放課後 $GITHUB_REF_NAME" \
-            --notes "Windows 10 / 11 x64。下载 EXE 后双击即可使用，无需安装 Python。ZIP 附有说明和许可，解压后运行。首次使用按需加载图片，可在设置里开启预加载。程序未签名，请对照 SHA256SUMS.txt 核验文件。更新前请先导出收藏备份。" \
+            --notes "Windows 10 / 11 x64。双击 EXE 后优先在 Chrome 中打开，无需安装 Python。右键任务栏黄猫可停止服务。ZIP 附有说明和许可，解压后运行。首次使用按需加载图片，可在设置里开启预加载。程序未签名，请对照 SHA256SUMS.txt 核验文件。更新前请先导出收藏备份。" \
             放課後-*-win-x64.exe 放課後-*-win-x64.zip SHA256SUMS.txt

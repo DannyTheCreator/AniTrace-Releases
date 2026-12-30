@@ -1,11 +1,11 @@
 VSVersionInfo(
-  ffi=FixedFileInfo(filevers=(1,1,0,0), prodvers=(1,1,0,0), mask=63, flags=0,
+  ffi=FixedFileInfo(filevers=(1,2,0,0), prodvers=(1,2,0,0), mask=63, flags=0,
                     OS=0x40004, fileType=1, subtype=0, date=(0,0)),
   kids=[StringFileInfo([StringTable('080404B0', [
-    StringStruct('FileDescription','放課後 桌面版'),
-    StringStruct('FileVersion','1.1.0'),
+    StringStruct('FileDescription','放課後 浏览器启动器'),
+    StringStruct('FileVersion','1.2.0'),
     StringStruct('InternalName','放課後'),
-    StringStruct('OriginalFilename','放課後-1.1.0-win-x64.exe'),
+    StringStruct('OriginalFilename','放課後-1.2.0-win-x64.exe'),
     StringStruct('ProductName','放課後'),
-    StringStruct('ProductVersion','1.1.0')])]),
+    StringStruct('ProductVersion','1.2.0')])]),
     VarFileInfo([VarStruct('Translation',[2052,1200])])])

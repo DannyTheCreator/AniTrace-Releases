@@ -21,7 +21,7 @@ function preferences(values={}){
   load('preferences');
   async function start(item){
     for(const name of ['icons','discovery','crops','showcase'])load(name);
-    ctx.fetch=async url=>({json:()=>url==='/api/catalog'?[item]:{}});
+    ctx.fetch=async url=>({ok:true,json:()=>url==='/api/catalog'?[item]:{}});
     ctx.route=()=>{};
     await load('app');
   }
@@ -48,19 +48,39 @@ test('backup downloads use the product name and local date without changing the 
   await start(item());
   const link={click(){this.clicked=true}};
   let blob,imported;
+  Object.assign(run('modal'),{open:true,firstElementChild:{querySelector:()=>null}});
   ctx.document.createElement=()=>link;
   Object.assign(ctx,{Blob,HTMLDialogElement:class{},URL:{createObjectURL(value){blob=value;return 'blob:test'}},
-    setTimeout(){},localDate:()=>'2027-01-01',save:changes=>{imported=changes}});
-  run("records={'123':{status:'watch',progress:3}}");
+    setTimeout(){},localDate:()=>'2027-01-01',save:(changes,msg,options)=>{imported={changes,options}}});
+  run("records={'123':{status:'watch',progress:1}}");
+  ctx.fetch=async url=>{
+    assert.equal(url,'/api/library');
+    return {ok:true,json:()=>({'123':{status:'watch',progress:3}})};
+  };
   const button={dataset:{do:'export'},matches:()=>false,closest:s=>s==='[data-do]'?button:null};
-  for(const handler of events.click)handler({target:button});
+  for(const handler of events.click)await handler({target:button});
   assert.equal(link.clicked,true);
   assert.equal(link.download,'放課後-2027-01-01.json');
   const backup=await blob.text();
   assert.deepEqual(JSON.parse(backup),{app:'AniTrace',version:1,records:{'123':{status:'watch',progress:3}}});
-  run('records={}');
-  for(const handler of events.change)await handler({target:{id:'file',files:[{text:()=>backup}]}});
-  assert.deepEqual(JSON.parse(JSON.stringify(imported)),JSON.parse(backup).records);
+  const input={id:'file',value:'backup.json',files:[{text:()=>backup}]};
+  for(const handler of events.change)await handler({target:input});
+  assert.equal(input.value,'');
+  assert.equal(imported.options.importing,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(imported.changes)),JSON.parse(backup).records);
+});
+
+test('a failed library read cannot be exported as an empty backup',async()=>{
+  const {ctx,start,run}=preferences();
+  await start(item());
+  let created=false,failure;
+  Object.assign(run('modal'),{open:true,firstElementChild:{}});
+  ctx.document.createElement=()=>{created=true};
+  ctx.fetch=async()=>({ok:false,status:500,json:()=>({})});
+  ctx.saveFailure=(_,message)=>{failure=message};
+  await ctx.exportRecords();
+  assert.equal(created,false);
+  assert.match(failure,/未能读取最新收藏/);
 });
 
 function coverImage(a,src,preview=null){
@@ -148,7 +168,7 @@ test('smart shelf and list cards start with a standard cover after the original 
   const a={...item(),cachedOriginal:true,cachedThumb:true};
   const {ctx,run,start}=preferences();
   await start(a);
-  for(const page of ['home','atlas','browse','library','schedule','stats','detail']){
+  for(const page of ['home','atlas','browse','library','stats','detail']){
     run("page='"+page+"'");
     const markup=ctx.poster(a,'card');
     assert.match(markup,/data-pending-src="\/thumb\/123"/);
@@ -160,6 +180,14 @@ test('smart shelf and list cards start with a standard cover after the original 
     assert.equal(image.src,'/cover/123?bgm=1');
   }
   assert.equal(ctx.coverURL(a),'/original/123');
+  run("page='schedule';singleDay=false");
+  assert.equal(ctx.coverURL(a,false,'card'),'/thumb/123');
+  assert.doesNotMatch(ctx.poster(a,'card'),/\/cover\/|\/original\//);
+  run('singleDay=true');
+  assert.equal(ctx.coverURL(a,false,'card'),'/cover/123?bgm=1');
+  run("singleDay=false;coverMode='original'");
+  assert.equal(ctx.coverURL(a,false,'card'),'/original/123');
+  run("coverMode='smart'");
   run("page='home'");
   assert.equal(ctx.coverURL(a,false,'scene'),'/original/123');
   assert.equal(ctx.coverURL(a,true,'preview'),'/thumb/123');

@@ -1,4 +1,5 @@
 import json, gzip, tempfile, unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 import server, releases, posters, bangumi
@@ -97,25 +98,47 @@ class DemoTest(unittest.TestCase):
             bangumi.COVERS.mkdir()
             self.assertFalse(needs_preview())
             thumb=posters.THUMBS/'123.jpg'
-            thumb.write_bytes(b'small')
+            thumb.write_bytes(b'\xff\xd8small\xff\xd9')
             self.assertTrue(needs_preview())
             download.return_value=b'\xff\xd8large\xff\xd9'
             self.assertEqual(server.cover('123'),download.return_value)
             self.assertFalse(needs_preview())
             self.assertEqual(server.cover('123'),download.return_value)
             download.assert_called_once_with(item['pic'],timeout=7)
-            self.assertEqual(thumb.read_bytes(),b'small')
+            self.assertEqual(thumb.read_bytes(),b'\xff\xd8small\xff\xd9')
 
     def test_cover_failure_keeps_thumbnail(self):
         url=posters.RESIZED+'aa/bb/123_a.jpg'
         with tempfile.TemporaryDirectory() as folder, patch.object(posters,'THUMBS',Path(folder)), \
              patch.object(bangumi,'COVERS',Path(folder)/'full'), patch.object(posters,'retry_after',{}), \
              patch.object(bangumi,'read_url',side_effect=OSError('offline')) as download:
-            (posters.THUMBS/'123.jpg').write_bytes(b'small')
+            (posters.THUMBS/'123.jpg').write_bytes(b'\xff\xd8small\xff\xd9')
             for _ in range(2):
                 self.assertIsNone(posters.cover('123',url))
-                self.assertEqual(posters.thumbnail('123',url),b'small')
+                self.assertEqual(posters.thumbnail('123',url),b'\xff\xd8small\xff\xd9')
             download.assert_called_once()
+
+    def test_confirmed_episode_counts_and_history_survive_metadata_corrections(self):
+        a=dict(id='42',title='测试',jp='',aliases=[],eps=1)
+        server.merge(a,bangumi.basic(dict(id=42,eps=0,total_episodes=13)))
+        self.assertEqual(a['eps'],1)
+        server.merge(a,bangumi.basic(dict(id=42,eps=11,total_episodes=13)))
+        self.assertEqual(a['eps'],11)
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(server,CAT={'42':a},DB=Path(folder)/'db'):
+            record=dict(status='done',progress=11,note='旧笔记')
+            server.update({'42':record})
+            server.merge(a,bangumi.basic(dict(id=42,eps=10)))
+            self.assertEqual(a['eps'],10)
+            updated=server.update({'42':dict(record,note='新笔记',score=9)})
+            self.assertEqual(updated['42']['progress'],11)
+            with self.assertRaises(ValueError):
+                server.update({'42':dict(record,progress=12)})
+            server.update({'42':None})
+            self.assertEqual(server.update(updated,expected={'42':None},restoring=True),updated)
+            server.update({'42':None})
+            self.assertEqual(server.update(updated,add_only=True)['records'],updated)
+            with self.assertRaises(ValueError):
+                server.normalize('42',dict(record,progress=100000),restoring=True)
 
     def test_records(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(server,'DB',Path(folder)/'test.db'):
@@ -126,6 +149,43 @@ class DemoTest(unittest.TestCase):
             self.assertEqual(server.library()['400602']['note'],'测试')
             server.update({'400602':None})
             self.assertFalse(server.library())
+
+    def test_import_keeps_saved_notes_and_reports_only_new_valid_records(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(server,'DB',Path(folder)/'test.db'):
+            original=server.update({'400602':dict(status='watch',progress=1,note='本机随手记')})
+            backup={'400602':dict(status='wish',note='旧记录'),'420628':dict(status='done',score=8),
+                    '411427':None,'415779':dict(status='watch',score=11),'missing':dict(status='wish')}
+            saved=server.update(backup,add_only=True)
+            self.assertEqual(saved['imported'],['420628'])
+            self.assertEqual(saved['invalid'],2)
+            self.assertEqual(saved['records']['400602'],original['400602'])
+            self.assertEqual(saved['records'],server.library())
+            self.assertFalse(server.update(backup,add_only=True)['imported'])
+            server.update({'420628':None},expected={'420628':saved['records']['420628']})
+            self.assertEqual(server.library(),original)
+
+    def test_concurrent_imports_have_only_one_winner(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(server,'DB',Path(folder)/'test.db'):
+            def load(note):
+                return server.update({'400602':dict(status='watch',note=note)},add_only=True)
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                results=list(workers.map(load,['甲','乙']))
+            self.assertEqual(sum(len(row['imported']) for row in results),1)
+            self.assertEqual(results[0]['records'],results[1]['records'])
+            self.assertEqual(server.library(),results[0]['records'])
+
+    def test_stale_edit_or_undo_never_partially_changes_the_library(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(server,'DB',Path(folder)/'test.db'):
+            original=server.update({'400602':dict(status='watch',progress=1),'420628':dict(status='wish')})
+            latest=server.update({'420628':dict(status='watch',note='新笔记')})
+            with self.assertRaises(server.LibraryConflict):
+                server.update({'400602':None,'420628':None},expected=original)
+            self.assertEqual(server.library(),latest)
+            with self.assertRaises(ValueError):
+                server.update({'400602':None},expected={})
+            # An edit to an unrelated record does not block this one.
+            result=server.update({'400602':None},expected={'400602':original['400602']})
+            self.assertEqual(result,{'420628':latest['420628']})
 
     def test_ten_year_cache(self):
         source=server.CAT['393010']
@@ -202,6 +262,15 @@ class DemoTest(unittest.TestCase):
         self.assertIn('&tr=',d['magnet'])
         self.assertEqual((d['size'],m['size']),('','1 MiB'))
 
+    def test_release_dates_are_consistent_across_midnight(self):
+        for date in ('2026-12-16T00:20:00','2026-12-15T16:20:00.000Z',
+                     'Tue, 15 Dec 2026 16:20:00 -0000','Wed, 16 Dec 2026 00:20:00 +0800'):
+            self.assertEqual(releases.release_date(date),'2026-12-16')
+        for bad in (None,{},'not a date','9999-12-31T23:59:59Z'):
+            self.assertEqual(releases.release_date(bad),'')
+        for bad in ('9'*9000,'²',True):
+            self.assertEqual(releases.format_size(bad),'')
+
     def test_dmhy_mirror_only_on_failure(self):
         item={'title':'Sample'}
         result=dict(provider='dmhy',title='Example',magnet='magnet:?xt=urn:btih:'+'a'*40)
@@ -226,7 +295,10 @@ class DemoTest(unittest.TestCase):
     def test_dmhy_empty_mirror_is_a_successful_query(self):
         with patch.object(releases,'CACHE',{}), patch.object(releases,'read_url') as read:
             read.side_effect=[b'<html/>',b'{"status":"OK","resources":[]}']
-            self.assertEqual(releases.search('dmhy',{'title':'Sample'}),[])
+            rows=releases.search('dmhy',{'title':'Sample'})
+            self.assertEqual(rows,[])
+            self.assertEqual(rows.direct_error,'format')
+            self.assertEqual(releases.search('dmhy',{'title':'Sample'}).direct_error,'format')
             self.assertEqual(read.call_count,2)
 
     def test_dmhy_retry_bypasses_the_mirror_cache(self):

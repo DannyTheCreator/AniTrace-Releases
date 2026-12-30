@@ -473,21 +473,42 @@ body:has(dialog[open],.inspector) .slideControls .selected i:after{animation-pla
 .film .entry{position:relative;isolation:isolate;overflow:hidden;aspect-ratio:16/9;border-radius:inherit}
 .film .entry:focus-visible{outline:3px solid white;outline-offset:-3px}
 .film .poster{width:100%;height:100%;border-radius:inherit;aspect-ratio:auto;z-index:-1}
-.film .poster img{object-position:center var(--tile-crop,22%);transition:transform .42s cubic-bezier(.21,.65,.28,1)}
+.film .poster :is(img,.tilePreview){object-position:center var(--tile-crop,22%);transition:transform .42s cubic-bezier(.21,.65,.28,1)}
 /* Bring the group forward or leave printed lettering outside the frame. */
 [data-id="471578"]{--tile-zoom:1.12;--tile-origin:center}
 [data-id="537738"]{--tile-zoom:1.48}
 [data-id="567896"]{--tile-zoom:1.13}
 [data-id="568244"]{--tile-zoom:1.18}
 [data-id="106207"]{--tile-zoom:1.51;--tile-origin:left}
-.film:not(.chart .film) .poster img:not([data-banner],[data-tile-art]),.slideControls .slideImage:not([src^="/art/"],[data-tile-art]){
+.film:not(.chart .film) .poster :is(img:not([data-banner],[data-tile-art]),img[data-cover]+.tilePreview),.slideControls .slideImage:not([src^="/art/"],[data-tile-art]){
   scale:var(--tile-zoom,none);transform-origin:var(--tile-origin,right);
 }
-.film .poster img[data-tile-art],.slideControls [data-do=slide] img[data-tile-art]{
-  position:absolute;inset:var(--offset-y) auto auto var(--offset-x);object-position:var(--key-position);
+.film .poster :is(img[data-tile-art],img[data-tile-art]+.tilePreview),.slideControls [data-do=slide] :is(img[data-tile-art],.tilePreview){
+  position:absolute;inset:var(--offset-y) auto auto var(--offset-x);object-fit:cover;object-position:var(--key-position);
   width:calc(100% / var(--portion-x));height:calc(100% / var(--portion-y));max-width:none;
 }
+img:is([data-tile-art],[data-cover]):has(+.tilePreview){opacity:0}
+.tilePreview{pointer-events:none}
 .film .poster img[data-banner],.slideControls [data-do=slide] img[src^="/art/"]{object-position:var(--banner-x,50%) 40%}
+@media(min-width:571px){
+  /* Wait for startPoster before asking the browser for the local image. */
+  .film .poster .framedTile:has(img[src]):before{
+    content:"";position:absolute;inset:var(--offset-y) auto auto var(--offset-x);
+    width:calc(100% / var(--portion-x));height:calc(100% / var(--portion-y));
+    background:var(--portrait-bg) var(--key-position)/cover;
+    filter:blur(13px) brightness(.79);transform:scale(1.2);
+  }
+  .film .poster .framedTile>span{position:relative;display:block;height:100%;overflow:hidden}
+  .film .poster.widePortrait .fallback{
+    background:var(--portrait-bg) center var(--tile-crop,22%)/cover;
+    filter:blur(13px) brightness(.79);transform:scale(1.2);
+  }
+  .film .poster.widePortrait .fallback:before,.film .poster.widePortrait .fallback span{display:none}
+  .film .poster .framedTile>span,.film .poster.widePortrait :is(img[data-cover],.coverPreview,.tilePreview){
+    width:var(--portrait-width);margin-inline:auto;
+    mask-image:linear-gradient(90deg,transparent,#000 11%,#000 89%,transparent);
+  }
+}
 .film .poster:after{background:linear-gradient(0deg,#080911ed,#0a0b12a6 17%,transparent 43%);box-shadow:inset 0 0 0 1px #fff1}
 .film .fallback{
   background:
@@ -552,7 +573,7 @@ body:has(dialog[open],.inspector) .slideControls .selected i:after{animation-pla
   .film:not(:hover,:has(:focus-visible)) .quickBar button.addEpisode{opacity:0;pointer-events:none}
   .film :is(.filmFlag,.entry>.faceScore,.rankScore){transition:opacity .14s ease-out}
   .film:is(:hover,:has(:focus-visible)) :is(.filmFlag,.entry>.faceScore,.rankScore){opacity:0}
-  .film:hover .poster img{transform:scale(1.018)}
+  .film:hover .poster :is(img,.tilePreview){transform:scale(1.018)}
   .filmTrack.isOpen:not(:has(.entry[aria-expanded=true]:focus-visible)):after{display:none}
 }
 @media(hover:none),(pointer:coarse){
@@ -591,7 +612,7 @@ body:has(dialog[open],.inspector) .slideControls .selected i:after{animation-pla
 .chart .film{background:none}
 .chart .entry{aspect-ratio:1.29}
 .chart .poster{width:55%;height:100%;margin-left:auto;border-radius:5px}
-.chart .poster img{object-position:center}
+.chart .poster :is(img,.tilePreview){object-position:center}
 .chart .poster:after{background:linear-gradient(transparent 45%,#05050833 56%,#050508dc)}
 .chart .filmTitle{left:47%;right:2%;font-size:7.4cqw;bottom:6%;text-align:left}
 .chart .film .filmTitle:is(.medium,.long){font-size:6cqw}
@@ -641,23 +662,28 @@ html:has(.inspectorSlot){overflow-anchor:none}
   background:linear-gradient(90deg,var(--shade) 2%,#08090ddd 22%,#08090da1 40%,transparent 65%),linear-gradient(0deg,#030407f0,transparent 33%);
 }
 .inspector .keyFrame{
+  --shown:min(var(--available),var(--frame),57cqw);
   right:var(--art-inset,0px);top:0;bottom:0;margin-block:auto;
-  width:min(var(--available),clamp(39cqw,140cqh,57cqw));height:min(100%,var(--available-height));
+  width:var(--shown);height:min(100%,var(--available-height));
   mask-image:linear-gradient(90deg,transparent,#000 var(--blend,29%),#000 calc(100% - min(20%,var(--art-inset,0px))),transparent);
 }
 .inspector .landscape .keyFrame{
-  --blend:35%;width:min(var(--available),clamp(45cqw,178cqh,62cqw));
+  --blend:35%;--shown:min(var(--available),var(--frame),178cqh,62cqw);
 }
 .inspector .scene.fromPoster img{
   max-width:var(--source-width,100%);max-height:var(--source-height,100%);
   bottom:0;margin-block:auto;
 }
 @media(min-width:571px){
-  .inspector .keyFrame{--art-inset:max(0px,25cqw - var(--available) / 2)}
+  /* A shallow or ultrawide window must not stretch the crop beyond
+     the reviewed frame. Centre smaller compositions beside the copy. */
+  .inspector .keyFrame{--art-inset:max(0px,25cqw - var(--shown) / 2)}
   /* A narrow original still belongs to the scene. Blend its edges into the
      sampled colour without zooming it, blurring it or adding a poster frame. */
   .inspector .scene.fromPoster img.sized{
-    --art-inset:max(0px,25cqw - var(--source-width) / 2);
+    --shown:min(57cqw,140cqh,var(--source-width));
+    --art-inset:max(0px,25cqw - var(--shown) / 2);
+    width:var(--shown);
     right:var(--art-inset);
     mask-image:linear-gradient(90deg,transparent,#000 22%,#000 calc(100% - min(20%,var(--art-inset))),transparent);
   }

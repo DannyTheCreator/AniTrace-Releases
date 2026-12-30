@@ -1,91 +1,162 @@
-"""Windows desktop entry point. The window owns the local server's lifetime."""
+"""Windows launcher for the local server, Chrome and the notification-area icon."""
 import ctypes
 import logging
 import os
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
-from app_info import APP_ID, APP_NAME as TITLE, WINDOW_HOST
-
-kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-user = ctypes.WinDLL('user32', use_last_error=True)
+from app_info import APP_ID, APP_NAME as TITLE
+from windows_tray import DESKTOP_TRAY, OPEN_BROWSER, tray
 
 
 def activate_existing():
-    kernel.CreateMutexW.restype = ctypes.c_void_p
-    # Keep the handle until process exit, including during startup and shutdown.
-    handle = kernel.CreateMutexW(None, False, rf'Local\{APP_ID}.Desktop')
-    if not handle:
-        raise ctypes.WinError(ctypes.get_last_error())
-    if ctypes.get_last_error() != 183:
+    import win32api
+    import win32event
+    import win32gui
+
+    # Keep the original mutex for compatibility with a running 1.1.0 window.
+    global instance
+    instance = win32event.CreateMutex(None, False, rf'Local\{APP_ID}.Desktop')
+    if win32api.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
         return False
-    user.FindWindowW.restype = ctypes.c_void_p
-    hwnd = ctypes.c_void_p(user.FindWindowW(None, TITLE))
-    if hwnd:
-        if user.IsIconic(hwnd):
-            user.ShowWindow(hwnd, 9)
-        user.SetForegroundWindow(hwnd)
-    return True
+    for _ in range(50):
+        hwnd = win32gui.FindWindow(DESKTOP_TRAY, None)
+        if hwnd:
+            # The owner knows its actual port, even after a port conflict.
+            win32gui.PostMessage(hwnd, OPEN_BROWSER, 0, 0)
+            return True
+        old = win32gui.FindWindow(None, TITLE)
+        if old:
+            if win32gui.IsIconic(old):
+                win32gui.ShowWindow(old, 9)
+            try:
+                win32gui.SetForegroundWindow(old)
+            except win32gui.error:
+                pass
+            return True
+        time.sleep(.1)
+    raise RuntimeError('已有实例正在启动或退出，请稍后重试。')
 
 
-def run(check=False):
-    from app_paths import BUNDLE, HOME, DATA
+def find_chrome():
+    import winreg
+
+    key = r'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe'
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | view) as reg:
+                    value, kind = winreg.QueryValueEx(reg, '')
+                if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+                    path = Path(os.path.expandvars(value.strip('"')))
+                    if path.is_absolute() and path.name.lower() == 'chrome.exe' and path.is_file():
+                        return path
+            except OSError:
+                pass
+    for name in ('LOCALAPPDATA', 'ProgramFiles', 'ProgramFiles(x86)'):
+        if os.environ.get(name):
+            path = Path(os.environ[name]) / 'Google/Chrome/Application/chrome.exe'
+            if path.is_file():
+                return path
+    return None
+
+
+def open_browser(url):
+    chrome = find_chrome()
+    if chrome:
+        try:
+            # Pass only the service's own loopback URL. Use a normal browser tab.
+            os.startfile(str(chrome), 'open', url, str(chrome.parent))
+            return
+        except OSError:
+            logging.warning('Chrome unavailable, trying the default browser', exc_info=True)
+    os.startfile(url)
+
+
+def check_handler(server):
+    """Exercise the shipped page with a temporary profile, disconnected from upstreams."""
+    def offline(*args, **kwargs):
+        raise OSError('Offline test')
+
+    server.NEXT_CHECK = float('inf')
+    server.bangumi.read_url = server.hero_art.download = server.scene_art.fetch = server.preload.fetch = offline
+
+    class CheckPage(server.Handler):
+        def reply(self, data, mime='application/json', *args, **kwargs):
+            if mime.startswith('text/html'):
+                probe = b"""<script>
+                document.addEventListener('DOMContentLoaded', async () => {
+                  while (!catalogReady) await new Promise(resolve => setTimeout(resolve, 50));
+                  if (!document.querySelector('html[data-desktop] .spotlight h1') || all.length < 8000) return;
+                  if (!Object.keys(records).length) {
+                    await save({'400602':{status:'watch',progress:3,score:8}},'test');
+                    document.documentElement.dataset.verified = 'saved';
+                  } else if (records['400602']?.progress === 3) {
+                    document.documentElement.dataset.verified = 'reopened';
+                  }
+                });
+                </script>"""
+                data = data.replace(b'</body>', probe + b'</body>')
+            return super().reply(data, mime, *args, **kwargs)
+
+    return CheckPage
+
+
+def verify_browser(url, chrome, profile):
+    if not chrome:
+        raise RuntimeError('构建自检需要安装 Chrome。')
+    for expected in ('saved', 'reopened'):
+        result = subprocess.run([
+            chrome, '--headless=new', '--no-first-run', '--no-default-browser-check',
+            '--disable-background-networking', '--disable-extensions', '--disable-gpu',
+            '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--no-proxy-server',
+            f'--user-data-dir={profile}', '--window-size=1440,940', '--virtual-time-budget=10000',
+            '--dump-dom', url], capture_output=True, timeout=60, check=True)
+        if f'data-verified="{expected}"'.encode() not in result.stdout:
+            raise RuntimeError(f'Chrome self-test failed: {expected}')
+
+
+def run(check=False, chrome=None):
+    from app_paths import HOME, DATA
     from cache_management import initialize_desktop_profile
     logging.basicConfig(filename=HOME/'desktop.log', encoding='utf8', level=logging.WARNING)
-    # The server constructs its background downloaders at import time.
     initialize_desktop_profile(DATA)
     import server
-    if check:
-        # Use only local fixtures when verifying a release.
-        server.NEXT_CHECK = float('inf')
-        def offline(*args, **kwargs):
-            raise OSError('Offline test')
-        server.bangumi.read_url = offline
-        server.hero_art.download = offline
-        server.scene_art.fetch = offline
-        server.preload.fetch = offline
-        if server.library():
-            raise RuntimeError('Expected a new library')
-        if not server.auto_covers.paused.is_set() or not server.auto_covers.hd.suspended():
-            raise RuntimeError('Bulk downloads enabled on a new desktop profile')
+    handler = check_handler(server) if check else server.Handler
+    if check and (server.library() or not server.auto_covers.paused.is_set() or not server.auto_covers.hd.suspended()):
+        raise RuntimeError('Expected an empty library and paused bulk downloads')
     try:
-        http = server.LocalServer(('127.0.0.1', 0 if check else server.PORT), server.Handler)
+        http = server.LocalServer(('127.0.0.1', 0 if check else server.PORT), handler)
     except OSError as exc:
         if exc.winerror not in (10048, 10013):
             raise
-        http = server.LocalServer(('127.0.0.1', 0), server.Handler)
+        http = server.LocalServer(('127.0.0.1', 0), handler)
     url = f'http://127.0.0.1:{http.server_port}/'
     with http:
         threading.Thread(target=http.serve_forever, daemon=True).start()
         try:
-            if not check:
-                server.auto_covers.start()
-            # Do not propagate the frozen Python DLL search path to WebView2.
-            kernel.SetDllDirectoryW(None)
-            command = [BUNDLE/'window'/WINDOW_HOST, url, HOME/'WebView2', str(os.getpid())]
+            # Never pass the one-file bundle's DLL search path to a system browser.
+            ctypes.windll.kernel32.SetDllDirectoryW(None)
             if check:
-                command.append('--self-test')
-            code = subprocess.call(command, cwd=BUNDLE/'window', timeout=60 if check else None)
-            if code == 2 and not check:
-                import webbrowser
-                webbrowser.open(url)
-                user.MessageBoxW(None, f'未检测到可用的 WebView2，已尝试用默认浏览器打开 {TITLE}。\n'
-                                 f'使用期间请保留此窗口，点击“确定”退出 {TITLE}。', TITLE, 64)
-                return 0
-            if code:
-                raise RuntimeError(f'窗口启动或运行失败（{code}），请检查 Microsoft Edge WebView2 运行时。')
-            if check:
+                opened = []
+                tray(url, open_url=opened.append, check=True)
+                if opened != [url]:
+                    raise RuntimeError('Tray launch check failed')
+                verify_browser(url, chrome, HOME/'test-chrome')
                 if server.library().get('400602', {}).get('progress') != 3:
                     raise RuntimeError('Library persistence check failed')
                 if not server.auto_covers.paused.is_set():
                     raise RuntimeError('Opening the homepage resumed bulk downloads')
-                command[-1] = '--check-reopen'
-                subprocess.run(command, cwd=BUNDLE/'window', timeout=60, check=True)
+            else:
+                server.auto_covers.start()
+                tray(url, open_url=open_browser)
         finally:
-            server.auto_covers.close()
             http.shutdown()
+            server.auto_covers.close()
     return 0
 
 
@@ -93,12 +164,15 @@ def main():
     check = sys.argv[1:] == ['--self-test']
     try:
         if not getattr(sys, 'frozen', False):
-            raise RuntimeError('请使用打包后的桌面程序，源码版请运行 server.py。')
+            raise RuntimeError('请使用打包后的启动器，源码版请运行 server.py。')
+        temp_root = Path(sys._MEIPASS).parent
+        os.environ.update(TMPDIR=str(temp_root), TEMP=str(temp_root), TMP=str(temp_root))
         if check:
-            with tempfile.TemporaryDirectory(prefix=f'{TITLE}-test-', ignore_cleanup_errors=True) as tmp:
+            chrome = find_chrome()
+            with tempfile.TemporaryDirectory(dir=temp_root, prefix=f'{TITLE}-test-', ignore_cleanup_errors=True) as tmp:
                 os.environ['LOCALAPPDATA'] = tmp
                 try:
-                    return run(True)
+                    return run(True, chrome)
                 finally:
                     logging.shutdown()
         if activate_existing():
@@ -107,7 +181,7 @@ def main():
     except Exception as exc:
         logging.exception('Desktop startup')
         if not check:
-            user.MessageBoxW(None, f'{TITLE} 启动失败。\n{exc}', TITLE, 16)
+            ctypes.windll.user32.MessageBoxW(None, f'{TITLE} 启动失败。\n{exc}', TITLE, 16)
         return 1
 
 

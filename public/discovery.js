@@ -1,5 +1,5 @@
 'use strict';
-const now=new Date(), currentYear=now.getFullYear(), currentQ=Math.floor(now.getMonth()/3), today=now.getDay()||7;
+let now=new Date(), currentYear=now.getFullYear(), currentQ=Math.floor(now.getMonth()/3), today=now.getDay()||7;
 const weekdays=['星期一','星期二','星期三','星期四','星期五','星期六','星期日'];
 const paths={home:'/',atlas:'/season',schedule:'/schedule',movies:'/movies',browse:'/browse',library:'/library',stats:'/stats'};
 const banners=['567896','555605','568244','400602','420628','411427','639938'];
@@ -278,7 +278,7 @@ function homepage(){
   if(hero>=heroItems.length)hero=0;
   const todayRows=scheduleItems(false,false).filter(a=>airDay(a)===today);
   // Alternate the featured key art with ranked picks, leaving season filters intact.
-  const lead=picked.filter(a=>a.banner).slice(0,3);
+  const lead=picked.filter(a=>a.banner||(a.keyArt&&highlights.includes(a))).slice(0,3);
   const selection=picked.filter(a=>!lead.includes(a));
   lead.forEach((a,i)=>selection.splice(1+i*2,0,a));
   const classics=isCurrent()?priority.map(k=>index[k]).filter(a=>a&&!inSeason(a)):[];
@@ -297,6 +297,20 @@ function airDay(a){return listedDay(a)||new Date(a.date+'T12:00:00').getDay()||7
 function localDate(){
   const d=new Date();
   return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+}
+function updateLocalDay(date){
+  if(date.toDateString()===now.toDateString())return false;
+  const followSeason=isCurrent(),followToday=followSeason&&channel===today;
+  now=date;
+  today=now.getDay()||7;
+  currentYear=now.getFullYear();
+  currentQ=Math.floor(now.getMonth()/3);
+  if(followToday)channel=today;
+  if(followSeason&&!isCurrent()){
+    year=currentYear;q=currentQ;hero=0;limit=30;
+    prefs();
+  }
+  return true;
 }
 function releaseStatus(a){
   const date=localDate();
@@ -335,14 +349,14 @@ function previewRating(score,mine){
 function previewStill(a,poster){
   // Never start an external image search just to decorate a hover card.
   if(!artworkEnabled())return '';
-  const key=a.keyArt?.frame>150&&!a.keyArt.unavailable&&keyArtURL(a,true);
+  const key=(a.keyArt?.tile||a.keyArt?.frame>150)&&!a.keyArt.unavailable&&keyArtURL(a,true);
   const scene=a.sceneArt;
   const wide=key||(scene?.w>scene?.h&&sceneURL(a))||(a.banner&&bannerURL(a));
-  // Reuse an already decoded local cover when this title has no wide still.
+  // Reuse an already decoded local cover when this title has no wide artwork.
   const cover=poster?.complete&&poster.naturalWidth>=180*(window.devicePixelRatio||1)&&poster.getAttribute('src');
   const src=wide||(cover&&/^\/(?:original|cover|thumb)\//.test(cover)&&cover);
   if(!src)return '';
-  const focus=key?a.keyArt.x+'% '+a.keyArt.y+'%':wide?'center':'50% 22%';
+  const focus=key?keyPosition(a.keyArt,true):wide?'center':'50% '+(posterPosition(a)??22)+'%';
   const crop=key&&a.keyArt.crop?keyCropStyle(a.keyArt.crop):'';
   return `<span class="peekFrame" aria-hidden="true" style="${crop}"><img class="peekStill" src="${esc(src)}" style="object-position:${focus}" alt="" decoding="async" fetchpriority="low"></span>`;
 }
@@ -664,7 +678,7 @@ function showSection(next){
 function applySubject(a,d,archived=false){
   const previousPic=a.pic;
   syncNames(a,d);
-  if(!a.eps&&d.eps)a.eps=d.eps;
+  if(d.eps&&(!a.eps||!archived&&d.epsConfirmed))a.eps=d.eps;
   if(d.pic)a.pic=d.pic;
   if(d.summary&&(!archived||!a.summary))a.summary=d.summary;
   if(d.score&&(!archived||!a.score)){a.score=d.score;a.votes=d.votes}
@@ -830,7 +844,7 @@ function paintScene(surface,image){
       return;
     }
     surface.style.setProperty('--hue',hue);
-    if(!image.dataset.sceneArt&&image.closest('.scene.fromPoster'))framePoster(image,surface);
+    if(image.closest('.scene.fromPoster'))framePoster(image,surface);
   }catch{
     // A redirect or an inaccessible canvas should not prevent the art from displaying.
   }
@@ -838,6 +852,7 @@ function paintScene(surface,image){
 document.addEventListener('load',e=>{
   const image=e.target;
   if(image.matches?.('.film .poster img,.slideImage')&&image.isConnected){
+    if(image.dataset.tileArt)return visibleTiles.observe(image);
     try{framePoster(image)}catch{} // Cross-origin art keeps the CSS fallback.
     return;
   }
@@ -846,10 +861,10 @@ document.addEventListener('load',e=>{
   const surface=image.closest('.scene,.recordWork')||image.closest('.titleBanner')?.querySelector('.scene.fromPoster');
   if(!surface||surface.closest('.outgoing'))return;
   if(image.dataset.banner)checkBanner(image);
-  const art=index[image.dataset.keyArt]?.keyArt;
-  if(art){art.cached=true;delete art.unavailable}
+  const work=index[image.dataset.keyArt];
+  if(work?.keyArt)markKeyArtCached(work);
   paintScene(surface,image);
-  if(art)prepareNextArtwork(surface.closest('.spotlight'));
+  if(work?.keyArt)prepareNextArtwork(surface.closest('.spotlight'));
 },true);
 
 let slidesPaused=false;

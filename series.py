@@ -1,5 +1,5 @@
 """Public Bangumi details. The local view never waits for a network request."""
-import json,re,time,threading
+import json,os,re,time,threading
 from concurrent.futures import Future
 import bangumi
 from app_paths import cache_dir
@@ -34,6 +34,7 @@ def valid(key,part,data):
         return (any(data.get(k) for k in ('score','summary','cn','original','officialSite','staff','pic','eps'))
                 and type(score) in (float,int) and 0<=score<=10
                 and all(type(data.get(k,0)) is int and data.get(k,0)>=0 for k in ('votes','eps'))
+                and data.get('eps',0)<=99999 and type(data.get('epsConfirmed',False)) is bool
                 and all(isinstance(data.get(k,''),str) for k in ('summary','cn','original','pic','officialSite'))
                 and isinstance(data.get('staff',[]),list)
                 and all(isinstance(pair,list) and len(pair)==2 and all(isinstance(s,str) for s in pair)
@@ -53,6 +54,49 @@ def cached(path,key,part):
         pass
     return None,0
 
+def catalog_subjects(catalog):
+    """Reuse validated list fields without opening thousands of unchanged files."""
+    index = CACHE / '.catalog-v1.json'
+    try:
+        saved = json.loads(index.read_bytes())
+        if not isinstance(saved, dict):
+            saved = {}
+    except (OSError, ValueError, RecursionError):
+        saved = {}
+    fields = ('id', 'cn', 'original', 'eps', 'epsConfirmed', 'score', 'votes', 'pic', 'summary')
+    current = {}
+    for root, suffix in ((bangumi.INFO, '.json'), (CACHE, '-subject.json')):
+        try:
+            entries = os.scandir(root)
+        except OSError:
+            continue
+        with entries:
+            for entry in entries:
+                if not entry.name.endswith(suffix):
+                    continue
+                key = entry.name.removesuffix(suffix)
+                if key not in catalog:
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    meta = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                # Windows supplies these fields with the directory listing.
+                token = [meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]
+                row = saved.get(entry.name)
+                if not (isinstance(row, list) and len(row) == 2 and row[0] == token
+                        and valid(key, 'subject', row[1])):
+                    info, _ = cached(root / entry.name, key, 'subject')
+                    if not info:
+                        continue
+                    row = [token, {k:info[k] for k in fields if k in info}]
+                current[entry.name] = row
+                yield key, meta.st_mtime, row[1]
+    if current != saved:
+        save(index, current)
+
 def save(path,data):
     try:
         bangumi.write(path,json.dumps(data,ensure_ascii=False).encode())
@@ -60,7 +104,12 @@ def save(path,data):
         # Full or read-only disk: the response is still useful for this visit.
         pass
 
-def local(key):
+def needs_episode_check(subject,known_eps):
+    # Pre-1.2 files mixed regular episodes and specials in a single field.
+    return bool(known_eps and subject and subject.get('eps') and subject['eps']!=known_eps
+                and 'epsConfirmed' not in subject)
+
+def local(key,*,known_eps=None):
     """Read each tab independently, preferring even expired good files to the snapshot."""
     if not re.fullmatch(r'[0-9]+',key):raise ValueError()
     archive=ARCHIVE.get(key)
@@ -71,7 +120,8 @@ def local(key):
         saved,stamp=cached(CACHE/f'{key}-{part}.json',key,part)
         if saved is not None:
             parts[part]=saved
-            if time.time()-stamp<WEEK:fresh.append(part)
+            if time.time()-stamp<WEEK and not (part=='subject' and needs_episode_check(saved,known_eps)):
+                fresh.append(part)
         elif archive.get(part) and valid(key,part,archive[part]):
             parts[part]=archive[part]
             archived.append(part)
@@ -80,7 +130,9 @@ def local(key):
             basic,updated=cached(bangumi.INFO/f'{key}.json',key,part)
             if basic and updated>stamp:
                 subject=parts.setdefault(part,dict(id=key))
-                subject.update({k:v for k,v in basic.items() if v and k not in ('staff','tags')})
+                subject.update({k:v for k,v in basic.items() if v and k not in ('staff','tags','eps','epsConfirmed')})
+                if basic.get('eps') and (basic.get('epsConfirmed') or not subject.get('eps')):
+                    subject.update(eps=basic['eps'],epsConfirmed=basic.get('epsConfirmed',False))
     return dict(parts=parts,fresh=fresh,archived=archived,date=ARCHIVE.date)
 
 def fetch(key,part,path):
@@ -111,11 +163,12 @@ def fetch(key,part,path):
         with request_lock:
             del inflight[path]
 
-def get(k,part,*,need_site=False,fresh_only=False):
+def get(k,part,*,need_site=False,fresh_only=False,known_eps=None):
     if not re.fullmatch(r'[0-9]+',k) or part not in PARTS:raise ValueError()
     path=CACHE/f'{k}-{part}.json'
     saved,stamp=cached(path,k,part)
-    if saved is not None and time.time()-stamp<WEEK and (not need_site or 'officialSite' in saved):
+    if (saved is not None and time.time()-stamp<WEEK and (not need_site or 'officialSite' in saved)
+            and not (part=='subject' and needs_episode_check(saved,known_eps))):
         return saved
     try:
         return fetch(k,part,path)

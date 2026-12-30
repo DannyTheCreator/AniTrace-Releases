@@ -100,6 +100,44 @@ class SourceTest(unittest.TestCase):
             <meta property="og:image" content="/unlabelled.jpg">''')
         self.assertEqual(parser.candidates(dict(jp='作品テスト')), [page+'share.jpg'])
 
+    def test_desktop_source_uses_the_large_poster_without_episode_art_or_player_images(self):
+        page = 'https://studio.example/'
+        parser = scene_art.Visuals(page)
+        parser.feed('''<title>作品テスト</title>
+            <img src="teaser.jpg" alt="ティザービジュアル">
+            <img src="poster.jpg" width="1300" height="1950">
+            <picture class="keyvisual">
+                <source srcset="kv_pc.jpg 640w, kv_pc_2x.jpg 2400w, kv_pc_mid.jpg 1024w">
+                <img src="tiny.jpg" alt="背景">
+            </picture>
+            <img data-src="art.jpg" width="2000" height="1125" alt="主视觉">
+            <div class="p-video"><img src="kv_wide.jpg"></div>
+            <div data-youtube="id"><img src="poster_wide.png"></div>
+            <a href="//youtu.be/video-id"><img src="poster_16x9.jpg"></a>
+            <a href="/episode/01"><img src="poster_landscape.jpg"></a>
+            <video><source srcset="poster_wide.webp 2400w"></video>
+            <img src="key_art_wide.jpg" aria-label="第十二話 先行カット">
+            <img src="wide_poster.jpg" title="剧情截图">''')
+        self.assertEqual(parser.candidates(dict(jp='作品テスト')), [page+'art.jpg', page+'kv_pc_2x.jpg'])
+
+    def test_no_video_stills_even_on_a_matching_title_page(self):
+        for path in ('/titspot/series.jpg', '/s01e03/visual.jpg', '/video/kv.jpg', '/main_pv2.jpg',
+                     '/PV/screen_cap_01.png', '/episode01/key-visual.webp', '/%73tory/poster.jpg',
+                     '/keyvisual.jpg?episodeId=4', '/先行場面カット/kv.jpg', '/海报_第２话.jpg'):
+            with self.subTest(path=path):
+                self.assertTrue(scene_art.Visuals.still('https://studio.example'+path))
+        self.assertTrue(scene_art.Visuals.still('https://i.ytimg.com/vi/test/maxresdefault.jpg'))
+        self.assertTrue(scene_art.Visuals.still('https://image2.b-ch.com/ttl2/8023/8023001a.jpg'))
+        self.assertFalse(scene_art.Visuals.still('https://image2.b-ch.com/fix/5558h.png'))
+        for url in ('https://linkvod.myjcom.jp/video/sr00003533?type=series',
+                    'https://anime.fate-go.us/ep7-tv/assets/kv.jpg',
+                    'https://m.media-amazon.com/images/S/pv-target-images/cover.jpg'):
+            with self.subTest(url=url):
+                self.assertFalse(scene_art.Visuals.still(url))
+        parser = scene_art.Visuals('https://studio.example/episodes/2/')
+        parser.feed('<title>作品テスト</title><img src="/images/kv.jpg">')
+        self.assertEqual(parser.candidates(dict(jp='作品テスト')), [])
+
     def test_uuid_directories_are_not_ending_credits(self):
         url = 'https://studio.example/v4/f7/ed/56/f7ed56f1-57d4-ccff-319d-03aac3faab48/cover.jpg'
         self.assertFalse(scene_art.Visuals.still(url))
@@ -352,6 +390,20 @@ class SceneTest(unittest.TestCase):
 
     def expire(self):
         os.utime(self.path, (1, 1))
+
+    def test_stored_episode_still_is_ignored_without_removing_the_file(self):
+        digest = sha256(self.image).hexdigest()
+        for source in ('page', 'url'):
+            with self.subTest(source=source):
+                meta = dict(page='https://studio.example/', url=self.url,
+                            w=1200, h=1200, sha256=digest)
+                meta[source] = 'https://studio.example/titspot/kv.jpg'
+                record = json.dumps(meta).encode()+b'\n'+self.image
+                self.path.write_bytes(record)
+                self.assertEqual(scene_art.catalog_entry(self.path), {})
+                self.assertIsNone(scene_art.cached('622288', digest[:16]))
+                self.assertEqual(self.path.read_bytes(), record)
+        self.fetch.assert_not_called()
 
     def test_new_subject_uses_its_own_bangumi_site(self):
         data = dict(id=123, type=2, infobox=[{'key':'官方网站','value':'https://fxkurumi-info.com/'}])

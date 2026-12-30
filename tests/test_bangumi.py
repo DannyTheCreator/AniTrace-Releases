@@ -28,6 +28,66 @@ def subject(**changes):
                                 rating=dict(total=51, score=6.9)), **changes)).encode()
 
 
+class CatalogCacheTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for module, field in ((series, 'CACHE'), (bangumi, 'INFO')):
+            folder = root / field
+            folder.mkdir()
+            self.enterContext(patch.object(module, field, folder))
+        self.detail = series.CACHE / f'{KEY}-subject.json'
+        self.basic = bangumi.INFO / f'{KEY}.json'
+        self.index = series.CACHE / '.catalog-v1.json'
+        self.item = dict(id=KEY, title='A', jp='A', aliases=[], day=4, eps=11, score=7, votes=42)
+
+    def load(self, stamp=0, episodes=None):
+        item = self.item.copy()
+        entry = dict(id=KEY, eps=episodes, rating={'score':7,'total':42})
+        server.apply_cached_subjects({KEY:item}, stamp, [{'items':[entry]}])
+        return item
+
+    def test_unchanged_subjects_are_not_opened_and_only_changed_files_are_read(self):
+        series.save(self.basic, dict(id=KEY, summary='basic'))
+        series.save(self.detail, dict(id=KEY, summary='detail', staff=[['担当','staff']]))
+        os.utime(self.basic, (1,1))
+        self.assertEqual(self.load()['summary'], 'detail')
+        self.assertNotIn('staff', self.index.read_text(encoding='utf8'))
+        with patch.object(series, 'cached', wraps=series.cached) as read:
+            self.assertEqual(self.load()['summary'], 'detail')
+            read.assert_not_called()
+            series.save(self.detail, dict(id=KEY, summary='new'))
+            self.assertEqual(self.load()['summary'], 'new')
+            read.assert_called_once_with(self.detail, KEY, 'subject')
+            self.detail.unlink()
+            self.assertEqual(self.load()['summary'], 'basic')
+            self.basic.unlink()
+            self.assertNotIn('summary', self.load())
+
+    def test_invalid_index_or_unwritable_cache_still_uses_valid_sources(self):
+        series.save(self.detail, dict(id=KEY, summary='valid'))
+        self.index.write_bytes(b'{')
+        with patch.object(bangumi, 'write', side_effect=OSError()):
+            self.assertEqual(self.load()['summary'], 'valid')
+        self.assertEqual(self.load()['summary'], 'valid')
+        rows = json.loads(self.index.read_bytes())
+        rows[self.detail.name][1]['id'] = '000'
+        series.save(self.index, rows)
+        self.assertEqual(self.load()['summary'], 'valid')
+        self.detail.write_bytes(b'{}')
+        self.assertNotIn('summary', self.load())
+
+    def test_newer_calendar_and_basic_cache_take_priority_over_older_subjects(self):
+        series.save(self.detail, dict(id=KEY, score=5, votes=22, eps=8, epsConfirmed=True, summary='text'))
+        os.utime(self.detail, (10,10))
+        item = self.load(20, 11)
+        self.assertEqual((item['score'], item['votes'], item['eps'], item['summary']), (7,42,11,'text'))
+        self.assertEqual(self.load(5)['eps'], 8)
+        self.assertEqual(self.load(20)['eps'], 8)
+        series.save(self.basic, dict(id=KEY, score=8, eps=20))
+        self.assertEqual(self.load(20)['score'], 8)
+        self.assertEqual(self.load(20)['eps'], 11)
+
+
 class ArchiveTest(unittest.TestCase):
     def test_offline_data_matches_bangumi_ids_and_package(self):
         self.assertIn(detail_archive.FILENAME, build_windows.DATA.split())
@@ -88,6 +148,25 @@ class DetailTest(unittest.TestCase):
             series.get(KEY,'subject',need_site=True)
         with self.assertRaises(TimeoutError):
             series.get(KEY,'characters',fresh_only=True)
+
+    def test_legacy_episode_conflict_is_checked_on_demand_without_expiring_other_parts(self):
+        legacy=dict(id=KEY,eps=11,summary='旧资料')
+        series.save(self.root/f'{KEY}.json',legacy)
+        series.save(self.root/f'{KEY}-subject.json',legacy)
+        series.save(self.root/f'{KEY}-characters.json',[])
+        self.assertIn('subject',series.local(KEY,known_eps=11)['fresh'])
+        old=series.local(KEY,known_eps=1)
+        self.assertEqual(old['fresh'],['characters'])
+        self.assertEqual(old['parts']['subject']['summary'],'旧资料')
+        self.download.assert_not_called()
+        self.download.side_effect=[subject(eps=11,total_episodes=13)]
+        current=bangumi.meta(KEY,known_eps=1)
+        self.assertTrue(current['epsConfirmed'])
+        self.assertEqual(current['eps'],11)
+        self.assertIn('subject',series.local(KEY,known_eps=1)['fresh'])
+        self.assertEqual(series.get(KEY,'subject',known_eps=1),current)
+        self.download.assert_called_once()
+        self.assertFalse(series.needs_episode_check(dict(eps=13,epsConfirmed=False),11))
 
     def test_corruption_and_expiry_are_isolated_by_part(self):
         bad = self.root/f'{KEY}-subject.json'
@@ -212,6 +291,41 @@ class DetailTest(unittest.TestCase):
             self.assertTrue(server.calendar_cache(cache)[0])
             cache.write_bytes(b'[')
             self.assertEqual(server.calendar_cache(cache),(None,0))
+
+    def test_calendar_rejects_impossible_dates_and_wrong_ids_as_a_whole(self):
+        good=(server.DATA/'calendar.json').read_bytes()
+        for bad in (dict(air_date='2026-02-29'),dict(air_date='2026-13-01'),dict(id=-1)):
+            with self.subTest(item=bad):
+                days=json.loads(good)
+                days[0]['items'][0].update(bad)
+                with self.assertRaises(ValueError):
+                    server.calendar_days(json.dumps(days))
+        days=json.loads(good)
+        days[0]['items'][0]['air_date']='2028-02-29'
+        self.assertEqual(server.calendar_days(json.dumps(days)),days)
+        days[0]['weekday']['id']=True
+        with self.assertRaises(ValueError):
+            server.calendar_days(json.dumps(days))
+
+    def test_calendar_refresh_can_recover_a_broken_archive_without_losing_original_bytes(self):
+        good=(server.DATA/'calendar.json').read_bytes()
+        archived=dict(server.CAT[KEY],id='123456789',title='历史条目')
+        fresh=dict(archived,id='123456788',day=7)
+        for i,raw in enumerate([b'[',json.dumps([archived,None,dict(archived,id='3',tags=None)]).encode()]):
+            path=self.root/f'history{i}.json'
+            path.write_bytes(raw)
+            with self.subTest(data=i),patch.multiple(server,HISTORY=path,CALENDAR=self.root/'week.json',
+                                                    CAT={fresh['id']:fresh.copy()},NEXT_CHECK=0):
+                self.download.side_effect=[good]
+                server.refresh_calendar()
+                self.assertEqual(server.CALENDAR.read_bytes(),good)
+                self.assertEqual(next(self.root.glob(f'history{i}.*.bak')).read_bytes(),raw)
+                self.assertNotIn('day',server.CAT[fresh['id']])
+                recovered=server.calendar_history()
+                self.assertIn(fresh['id'],recovered)
+                self.assertNotIn('day',recovered[fresh['id']])
+                if i:self.assertEqual(recovered[archived['id']]['title'],'历史条目')
+                self.assertNotIn('3',recovered)
 
     def test_local_server_serves_snapshots_and_reports_refresh_errors(self):
         http = self.enterContext(server.LocalServer(('127.0.0.1',0),server.Handler))

@@ -44,6 +44,10 @@ function downloads(a){
   $('#needle').oninput=$('#resolution').onchange=$('#subtitle').onchange=resetReleases;
   $('#custom').onkeydown=e=>{
     if(e.key==='Enter'&&!e.isComposing){e.preventDefault();searchReleases(a,e.target.value.trim())}
+    // Chrome otherwise clears an already submitted query but leaves its results onscreen.
+    if(e.key==='Escape'&&!e.isComposing&&e.target.value===(releaseView?.query||a.title)){
+      e.preventDefault();e.stopPropagation();resourceModal.close();
+    }
   };
   searchReleases(a,'','all');
 }
@@ -74,6 +78,8 @@ async function querySource(view,site,retry=false){
     const response=await fetch('/api/releases/'+site+'?'+params,{signal:view.controller.signal});
     const data=await response.json();
     if(response.ok&&Array.isArray(data)){
+      delete view.errors[site];
+      if(site==='dmhy')view.dmhyMirrorReason=response.headers?.get('X-DMHy-Direct-Error');
       view.groups[site]=data.filter(r=>typeof r?.title==='string'&&/^magnet:\?xt=urn:btih:[a-f0-9]{40}(?:&|$)/i.test(r.magnet));
     }else view.errors[site]=data?.direct?data:{direct:response.status===502?'unknown':'http_'+response.status};
   }catch(e){
@@ -109,7 +115,7 @@ function releaseRows(v,{filter='',quality='',sub=''}={}){
       delete errors.dmhy;
     }
   }
-  const mirrored=groups.dmhy?.[0]?.mirror==='garden';
+  const mirrored=!!v.dmhyMirrorReason||groups.dmhy?.[0]?.mirror==='garden';
   const merged=new Map(),allHashes=new Set();
   for(const site of Object.keys(sites)){
     for(const r of groups[site]||[]){
@@ -153,7 +159,7 @@ function sourceNote(site,v,{groups,errors,mirrored}){
   const all=site==='all',error=errors[site],mirror=site==='dmhy'&&mirrored;
   const waiting=all?v.pending.size:v.pending.has(site);
   const total=Object.keys(sites).length,failed=Object.keys(errors).length;
-  const direct=error?.direct||groups[site]?.[0]?.directError;
+  const direct=error?.direct||groups[site]?.[0]?.directError||(mirror&&v.dmhyMirrorReason);
   let state='origin',message,action=all?'刷新全部':'刷新';
   if(waiting){
     state='loading';
@@ -168,7 +174,8 @@ function sourceNote(site,v,{groups,errors,mirrored}){
     action=mirror?'重试直连':'重试';
   }else if(mirror){
     state='partial';
-    message='动漫花园 · '+(direct?failureText(direct)+'，':'')+'使用 AnimeGarden 镜像';
+    message='动漫花园 · '+(direct?failureText(direct)+'，':'')+
+      (groups.dmhy?.length?'使用 AnimeGarden 镜像':'AnimeGarden 镜像暂无结果');
     action='重试直连';
   }else if(!groups[site]?.length){
     message=sites[site]+' · 暂无结果';

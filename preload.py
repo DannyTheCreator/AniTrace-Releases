@@ -81,7 +81,7 @@ def download(a):
     key=a['id']
     if not key.isdigit() and key not in SOURCES and key not in SEASON:
         return False
-    if posters.local(key).is_file():
+    if posters.cached_preview(key):
         return True
     if posters.cooldown>time.monotonic():
         return False

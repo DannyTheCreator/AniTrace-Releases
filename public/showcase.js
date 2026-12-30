@@ -10,29 +10,132 @@ const coverFocus={
 };
 // The optional presets and measured crops both use CSS object-position.
 const tileFocus=typeof posterCrops==='undefined'?{}:posterCrops;
-// The 1900 × 400 strips here make poor 16:9 close-ups. Use the poster's
-// ensemble or landscape on the shelf, independently of the billboard.
-const preferPosterTiles=new Set(['567896','568244']);
+// A replacement poster can have an entirely different composition. Keep the
+// filename-specific hints separate from the hand-picked positions above.
+function coverFraming(a){
+  if(!a?.pic?.startsWith('https://lain.bgm.tv/')||typeof coverPositions==='undefined')return;
+  const file=a.pic.match(/\/(\d+(?:_[a-zA-Z0-9]+)?)\.jpg(?:[?#]|$)/)?.[1];
+  if(file&&file.split('_')[0]===a.id)return coverPositions[file];
+}
+function posterPosition(a){
+  const hint=tileFocus[a.id]??coverFraming(a);
+  return (Array.isArray(hint)?hint[0]:hint)??measuredCrops.get(a.id)?.position;
+}
+// Don't zoom a narrow strip into a 16:9 close-up.
+const preferPosterTiles=new Set(['567896','568244','639938','555605']);
 function tileUsesBanner(a){
   return a.banner&&(!preferPosterTiles.has(a.id)||!standardCover(a));
 }
 function tileImage(a,slide=false){
-  // A wide still for the expanded panel is not necessarily the main artwork.
-  // Only use reviewed compositions, and never download one to fill a row.
+  // Share only the reviewed version with a shelf. Never start a download
+  // just to fill a row, including when an old cache entry is missing.
   const banner=tileUsesBanner(a);
   const key=!banner&&a.keyArt?.tile&&!a.keyArt.unavailable&&keyArtURL(a,true);
   const source=key||(banner?bannerURL(a):slide&&coverURL(a,true));
   if(!source)return slide?'':poster(a,'card');
   const attr=slide?'class="slideImage" loading="lazy" referrerpolicy="no-referrer" src':'data-pending-src';
-  const art=key?`data-tile-art="${a.id}" style="--key-position:${a.keyArt.x}% ${a.keyArt.y}%;${keyCropStyle(a.keyArt.crop)}"`:
-    banner&&!slide?`data-banner="${a.id}"`:'';
-  return `<img ${art} ${attr}="${esc(source)}" alt="">`;
+  const crop=key?`--key-position:${keyPosition(a.keyArt,true)};${keyCropStyle(a.keyArt.crop)}`:'';
+  const art=key?`data-tile-art="${a.id}" style="${crop}"`:banner&&!slide?`data-banner="${a.id}"`:'';
+  const image=`<img ${art} ${attr}="${esc(source)}" alt="">`;
+  // Some pairs of leads are too far apart vertically for a full-width crop.
+  // Keep the art at its own aspect ratio and soften the edges with the same file.
+  if(!key||slide||!a.keyArt.tileWidth)return image;
+  return `<span class="framedTile" style="${crop};--portrait-width:${a.keyArt.tileWidth}%;--portrait-bg:url('${esc(key)}')"><span>${image}</span></span>`;
 }
+// A first visit can finish loading a featured poster after its thumbnails
+// were laid out. Keep off-screen cards lazy and leave the ranking vertical.
+function refreshTiles(a){
+  if(tileUsesBanner(a))return;
+  for(const frame of document.querySelectorAll(`.film[data-id="${a.id}"] .poster,[data-do=slide][data-id="${a.id}"] picture`)){
+    if(frame.closest('.chart')||frame.querySelector('[data-tile-art]'))continue;
+    const slide=frame.matches('picture'),pending=frame.querySelector('[data-pending-src]');
+    frame.innerHTML=tileImage(a,slide);
+    if(!slide&&!pending)startPoster(frame);
+  }
+}
+function markKeyArtCached(a){
+  const art=a.keyArt;
+  if(art.cached&&!art.unavailable)return;
+  art.cached=true;
+  delete art.unavailable;
+  if(art.tile)refreshTiles(a);
+}
+// A poster several times the size of its card can lose fine ink lines when
+// the compositor samples it directly. Keep the original and the CSS crop,
+// and resample only small, visible previews at the current display density.
+function sampleTile(image,box){
+  const previous=image.nextElementSibling?.matches('.tilePreview')?image.nextElementSibling:null;
+  if(!image.naturalWidth||!image.naturalHeight||!image.clientWidth||!image.clientHeight){
+    previous?.remove();
+    return;
+  }
+  const ratio=window.devicePixelRatio||1;
+  const w=Math.round((box?.width??image.clientWidth)*ratio);
+  const h=Math.round((box?.height??image.clientHeight)*ratio);
+  const scale=Math.max(w/image.naturalWidth,h/image.naturalHeight);
+  // Centre ordinary covers directly in the physical pixel grid. A second
+  // fractional fit would soften the lines. Shelf artwork keeps its CSS focus.
+  const centered=image.matches?.('.titlePoster img,.card:not(.film) .poster img,.chart .poster img,.mini img:not(.workCover img)');
+  const sw=image.naturalWidth*scale,sh=image.naturalHeight*scale;
+  const width=centered?w:Math.round(sw),height=centered?h:Math.round(sh);
+  if(!width||!height||scale>.5||width*height>1200000||!matchMedia('(min-width:571px)').matches){
+    previous?.remove();
+    return;
+  }
+  if(previous?.width===width&&previous.height===height&&previous.previewSrc===image.currentSrc)return;
+  const canvas=document.createElement('canvas');
+  canvas.width=width;
+  canvas.height=height;
+  canvas.className='tilePreview';
+  canvas.previewSrc=image.currentSrc;
+  canvas.setAttribute('aria-hidden','true');
+  canvas.style.cssText=image.style.cssText;
+  const ctx=canvas.getContext('2d');
+  if(!ctx){previous?.remove();return}
+  canvas.addEventListener('contextlost',()=>canvas.remove(),{once:true});
+  ctx.imageSmoothingQuality='high';
+  if(centered){
+    canvas.style.objectFit='fill';
+    ctx.drawImage(image,(width-sw)/2,(height-sh)/2,sw,sh);
+  }else ctx.drawImage(image,0,0,width,height);
+  if(previous)previous.replaceWith(canvas);
+  else image.after(canvas);
+}
+const tileSizes=new ResizeObserver(entries=>{
+  for(const {target:image,contentRect} of entries){
+    if(!image.isConnected)tileSizes.unobserve(image);
+    else sampleTile(image,contentRect);
+  }
+});
+const visibleTiles=new IntersectionObserver(entries=>{
+  for(const {target:image,isIntersecting} of entries){
+    if(isIntersecting)tileSizes.observe(image,'devicePixelContentBoxSize' in ResizeObserverEntry.prototype?
+      {box:'device-pixel-content-box'}:undefined);
+    else{
+      tileSizes.unobserve(image);
+      if(image.nextElementSibling?.matches('.tilePreview'))image.nextElementSibling.remove();
+      if(!image.isConnected)visibleTiles.unobserve(image);
+    }
+  }
+},{rootMargin:'160px'});
+// Detail, grid and editor posters can use the same large source as the shelf.
+// A thumbnail upgrade can change the pixels without resizing the element.
+function watchPosterSample(image){
+  if(!image.isConnected||!image.matches?.(':is(.titlePoster,.poster,.mini) img[data-cover]'))return;
+  if(image.nextElementSibling?.matches('.tilePreview'))image.nextElementSibling.remove();
+  tileSizes.unobserve(image);
+  visibleTiles.unobserve(image);
+  if(image.naturalWidth&&image.currentSrc.startsWith(location.origin+'/'))visibleTiles.observe(image);
+}
+document.addEventListener('load',e=>watchPosterSample(e.target),true);
+document.addEventListener('error',e=>{
+  if(e.target.dataset?.cover&&e.target.nextElementSibling?.matches('.tilePreview'))e.target.nextElementSibling.remove();
+},true);
 const measuredCrops=new Map();
 // Look for fine detail surrounded by light warm tones. Isolated bright strokes
 // (e.g. printed credits) carry little weight. Leave space below for the caption.
-function chooseCrop(pixels,w,h){
-  const height=Math.round(w*9/16),travel=h-height;
+function chooseCrop(pixels,w,h,aspect=16/9){
+  const height=Math.max(1,Math.round(w/aspect)),travel=h-height;
   if(travel<2)return 50;
   const rows=new Float32Array(h);
   const warm=new Uint8Array(w*h);
@@ -51,33 +154,58 @@ function chooseCrop(pixels,w,h){
     }
   }
   let best=0,position=22;
-  for(let top=0;top<=travel*.82;top++){
+  for(let top=0;top<=travel;top++){
     let score=0;
     for(let i=0;i<height;i++){
       const d=(i/height-.4)/.39;
       score+=rows[top+i]*Math.max(-.1,1-d*d);
     }
-    score*=1-1.25*Math.abs(top/travel-.27);
+    score*=1-.72*Math.abs(top/travel-.27);
     if(score>best){best=score;position=Math.round(100*top/travel)}
   }
   return position;
+}
+function sampleCrop(image,aspect){
+  const ratio=image.naturalHeight/image.naturalWidth;
+  const canvas=document.createElement('canvas');
+  const w=canvas.width=Math.max(1,Math.min(80,Math.round(160/ratio))),h=canvas.height=Math.max(1,Math.min(160,Math.round(w*ratio)));
+  const ctx=canvas.getContext('2d');
+  ctx.drawImage(image,0,0,w,h);
+  return chooseCrop(ctx.getImageData(0,0,w,h).data,w,h,aspect);
 }
 function framePoster(image,scene){
   const tile=scene||image.closest('.film,[data-do=slide]');
   if(!tile||tile.closest('.chart,.outgoing')||image.dataset.banner||image.dataset.tileArt||image.currentSrc.startsWith(location.origin+'/art/'))return;
   const id=scene?(image.dataset.cover||scene.dataset.scene):tile.dataset.id;
-  if(!id||tileFocus[id]!==undefined||!image.currentSrc.startsWith(location.origin+'/'))return;
+  if(!id||!image.currentSrc.startsWith(location.origin+'/'))return;
   const width=image.naturalWidth,ratio=image.naturalHeight/width;
-  if(!width||ratio<=9/16)return;
+  if(!width||!ratio)return;
+  // A new visual can have completely different artwork from its Bangumi
+  // cover. Scope its measurement to the image, never the title or shelf.
+  if(image.dataset.sceneArt&&!index[id]?.sceneArt?.poster){
+    const aspect=image.clientHeight?image.clientWidth/image.clientHeight:1.4;
+    const position=ratio*aspect>1?sampleCrop(image,aspect):50;
+    image.style.setProperty('--crop',position+'%');
+    return;
+  }
+  if(tileFocus[id]!==undefined||ratio<=9/16)return;
+  const hint=coverFraming(index[id]);
+  if(hint!==undefined){
+    // Extreme close-ups need more vertical room than a full-bleed 16:9
+    // frame can give them. Reuse the decoded local file behind the sides.
+    if(Array.isArray(hint)&&!scene&&tile.matches('.film')){
+      const frame=image.parentElement;
+      frame.style.setProperty('--portrait-width',hint[1]+'%');
+      frame.style.setProperty('--portrait-bg','url('+JSON.stringify(image.currentSrc)+')');
+      frame.classList.add('widePortrait');
+    }
+    return;
+  }
   let crop=measuredCrops.get(id);
   // A thumbnail can finish before or after its full-size counterpart. Only a
   // sharper sample may supersede an existing position across the shelves.
   if(!crop||width>crop.width){
-    const canvas=document.createElement('canvas');
-    const w=canvas.width=Math.max(1,Math.min(80,Math.round(160/ratio))),h=canvas.height=Math.min(160,Math.round(w*ratio));
-    const ctx=canvas.getContext('2d');
-    ctx.drawImage(image,0,0,w,h);
-    const position=chooseCrop(ctx.getImageData(0,0,w,h).data,w,h);
+    const position=sampleCrop(image);
     if(crop&&crop.position!==position){
       for(const copy of document.querySelectorAll(`.film[data-id="${id}"],[data-do=slide][data-id="${id}"]`)){
         if(!copy.closest('.chart'))copy.style.setProperty('--tile-crop',position+'%');
@@ -114,7 +242,7 @@ function artDirection(a){
   const style=lettering[a.id]||(a.tags.includes('运动')?'sport':
     a.tags.some(t=>['历史','奇幻','悬疑','治愈'].includes(t))?'serif':'block');
   const hue=[...a.id].reduce((n,c)=>(n*31+c.charCodeAt(0))%360,0);
-  const focus=tileFocus[a.id]??measuredCrops.get(a.id)?.position;
+  const focus=posterPosition(a);
   const crop=focus===undefined?'':'--tile-crop:'+focus+'%;';
   return `data-id="${a.id}" data-letter="${style}" style="${crop}--crop:${coverFocus[a.id]??focus??22}%;--hue:${hue}"`;
 }
@@ -174,6 +302,13 @@ function syncArtworkMode(){
 function keyCropStyle([left,top,w,h]=[0,0,100,100]){
   return `--portion-x:${w/100};--portion-y:${h/100};--offset-x:${-100*left/w}%;--offset-y:${-100*top/h}%`;
 }
+// object-position acts on the entire image, including the part hidden by
+// the frame. Convert a focus inside the usable rectangle to that space.
+function keyPosition(art,tile=false){
+  const [left,top,w,h]=art.crop||[0,0,100,100];
+  const x=tile?art.tileX??art.x:art.x,y=tile?art.tileY??art.y:art.y;
+  return (100*left+w*x)/100+'% '+(100*top+h*y)/100+'%';
+}
 // A collected visual may be the exact same file as a later curated cover.
 // Only identical versions can safely share the reviewed framing.
 function matchingSceneURL(a){
@@ -181,8 +316,8 @@ function matchingSceneURL(a){
 }
 function billboard(a,src=keyArtURL(a)||matchingSceneURL(a)){
   if(!src)return screenArt(a);
-  const {x,y,frame}=a.keyArt,crop=keyCropStyle(a.keyArt.crop);
-  return `<div class="scene keyVisual${frame>150?' landscape':''}" data-scene="${a.id}" aria-hidden="true" style="--key-position:${x}% ${y}%;--frame:${frame}cqh;${crop}">
+  const {frame}=a.keyArt,crop=keyCropStyle(a.keyArt.crop);
+  return `<div class="scene keyVisual${frame>150?' landscape':''}" data-scene="${a.id}" aria-hidden="true" style="--key-position:${keyPosition(a.keyArt)};--frame:${frame}cqh;${crop}">
     <span class="keyFrame"><img data-key-art="${a.id}" src="${esc(src)}" alt="" loading="eager" fetchpriority="high"></span>
   </div>`;
 }
@@ -516,10 +651,7 @@ function requestArtwork(a,mode){
       if(data.paused)return 'paused';
       if(local){
         if(data.cachedOriginal)a.cachedOriginal=true;
-        if(data.cachedKeyArt&&a.keyArt){
-          a.keyArt.cached=true;
-          delete a.keyArt.unavailable;
-        }
+        if(data.cachedKeyArt&&a.keyArt)markKeyArtCached(a);
         if(a.sceneArt!==previous)return;
       }
       const art=local?data.sceneArt:data;

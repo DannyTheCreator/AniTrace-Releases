@@ -236,7 +236,12 @@ class CollectionTests(unittest.TestCase):
                     dict(url='http://studio.example/image.jpg'), dict(page='https://127.0.0.1/'),
                     dict(sha256='bad'), dict(crop=[10,0,95,100]), dict(shelfOnly='false'),
                     dict(tile='false'), dict(tile=True,url='https://studio.example/titspot/kv.jpg'),
-                    dict(tile=True,page='https://studio.example/view?partId=123'), dict(h=200)))):
+                    dict(tile=True,page='https://studio.example/view?partId=123'), dict(h=200),
+                    dict(tile=False,url='https://studio.example/titspot/kv.jpg'),
+                    dict(page='https://studio.example/story/2/'), dict(url='https://i.ytimg.com/vi/abc/cover.jpg'),
+                    dict(tileY=35), dict(tile=True,tileX=-1), dict(tile=True,tileY=106),
+                    dict(tile=True,tileX=True), dict(tileWidth=80), dict(tile=True,tileWidth=54),
+                    dict(tile=True,tileWidth=101), dict(tile=True,tileWidth=77.0)))):
             with self.subTest(index=value), self.assertLogs(level='WARNING'):
                 self.index.write_text(value)
                 self.assertEqual(self.hd.refresh_index(), set())
@@ -247,6 +252,37 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(self.hd.refresh_index(), set())
         self.assertEqual(hero_art.ART, {'101':spec})
         self.assertEqual(self.hd.refresh_index(), {'101'})
+        self.hero.assert_not_called()
+
+    def test_reviewed_scene_counts_as_collected_only_while_its_version_matches(self):
+        path = posters.ORIGINALS/'101.scene'
+        data = jpeg(1920,1080)
+        entry = reviewed(data)
+        self.index.write_text(json.dumps({'101':entry}))
+        self.hd.refresh_index()
+        path.write_bytes(json.dumps(entry).encode()+b'\n'+data)
+        self.assertEqual(self.hd.inventory(), [])
+        self.assertEqual(self.hd.records['101'][0], 'hd')
+        self.assertEqual(self.hd.records['101'][2], art_preload.current_file('101'))
+        self.assertFalse((posters.ORIGINALS/'101.hero').exists())
+        self.hero.assert_not_called()
+        self.index.write_text(json.dumps({'101':reviewed(jpeg(1921,1080))}))
+        self.hd.refresh_index()
+        self.assertEqual(self.hd.inventory(), [self.catalog['101']])
+
+    def test_preloaded_replacement_wins_over_a_previous_visual(self):
+        data = jpeg(1920,1080)
+        entry = reviewed(data)
+        self.index.write_text(json.dumps({'101':entry}))
+        self.hd.refresh_index()
+        old = posters.ORIGINALS/'101.hero'
+        old.write_bytes(jpeg(1280,720))
+        replacement = posters.ORIGINALS/('101.'+entry['sha256'][:16]+'.hero')
+        replacement.write_bytes(data)
+        self.assertEqual(self.hd.inventory(), [])
+        self.assertEqual(self.hd.records['101'][2], art_preload.stamp(replacement))
+        self.assertEqual(art_preload.current_file('101'), art_preload.stamp(replacement))
+        self.assertEqual(old.read_bytes(), jpeg(1280,720))
         self.hero.assert_not_called()
 
     def test_download_from_previous_index_cannot_write_over_its_successor(self):

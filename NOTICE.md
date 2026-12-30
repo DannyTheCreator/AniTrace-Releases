@@ -15,7 +15,8 @@
 - 备用图片地址涉及 TMDB、MyAnimeList、LiveChart、MBS、朝日放送、Argflix、FirstShowing 等站点。软件包不含这些图片、动画视频或下载资源。图片和在线资料的权利归各自权利人所有。
 - 部分首页短简介根据作品公开资料撰写，参考了[异国日记](https://ikoku-anime.com/story/)、[学生会也有洞！](https://nama-anaru.com/character/)、[某暗部的少女共栖](https://toaru-project.com/item/story/)、[FX战士久留美](https://fxkurumi-info.com/)、[冰之城墙](https://korinojoheki-pr.com/)的官方网站和[愚者之夜的 Bangumi 条目](https://bgm.tv/subject/661692)。
 - 另有部分短简介根据 Bangumi 条目中的剧情介绍整理，涉及[金牌得主](https://bgm.tv/subject/430699)、[超超超超超喜欢你的100个女朋友 第二季](https://bgm.tv/subject/471793)、[石纪元 科学与未来](https://bgm.tv/subject/471578)、[药屋少女的呢喃 第二季](https://bgm.tv/subject/486347)、[BanG Dream! Ave Mujica](https://bgm.tv/subject/454684)、[中年男的异世界网购生活](https://bgm.tv/subject/508588)和[飙马野郎 JOJO的奇妙冒险 第二&第三赛段](https://bgm.tv/subject/639938)。
-- 首页推荐和展开预览的精选图片取自作品官网、制作发行方公开发布的宣传素材和播出平台的作品页面。[逐部来源](data/hero_art.json)中的 `page` 为出处，`url` 为图像地址，`sha256` 用于核对图片内容。应用在后台或浏览时下载并在本机缓存。首页与详情页还可以读取本机的可选横幅，原版横幅来自 TMDB 和 AniList。上述图片均不随仓库和发布包分发。
+- 首页推荐、横卡和展开预览使用作品官网及制作发行方公开的海报与宣传图。部分图片来自 d 动画商店、Apple TV、Prime Video、U-NEXT、Netflix、万代频道等平台的作品页，或 [TMDB](https://www.themoviedb.org/) 收录的宣传素材。[逐部来源](data/hero_art.json)中的 `page` 为出处，`url` 为图像地址，`sha256` 用于核对原文件。首页与详情页也可以读取本机的可选横幅，原版横幅来自 TMDB 和 AniList。上述图片在本机缓存，不随仓库和发布包分发。
+- [海报取景表](public/crops.js)只记录显示位置和宽度。部分位置在整理时使用 [Anime Face Detection](https://huggingface.co/deepghs/anime_face_detection) 辅助定位。应用运行时无需该模型，发布包不含模型或原始检测结果。
 - 放課後可以在后台为全库作品查找官网主视觉图和原海报。[官网索引](data/official_sites.json)从 [bangumi-data 0.3.242](https://unpkg.com/bangumi-data@0.3.242/dist/data.json)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）按目录 ID 提取 HTTPS 网址，排除多个条目共用的页面。缺少或变更的官网地址可从对应的 Bangumi 条目获取。部分没有 Bangumi ID 的作品还会使用[备用封面索引](data/cover_sources.json)中的图片来源。图片和检查进度只在本机缓存，图片版权归原权利人所有。
 - 资源搜索由 [动漫花园](https://share.dmhy.org/)、[蜜柑计划](https://mikanani.me/)、[Nyaa](https://nyaa.si/) 和 [AnimeGarden](https://animes.garden/) 提供。请遵守来源站点的使用条款，仅获取有权使用的内容。
 
@@ -23,7 +24,7 @@
 
 「放課後」字标和黄猫图标为本项目的原创矢量图形。界面操作图标来自 [Lucide](https://lucide.dev/)，见 [Lucide 许可](public/lucide-LICENSE)。
 
-Windows 构建使用 Python、PyInstaller 与 Microsoft Edge WebView2。桌面版可在「设置与备份 → 资料与备份 → 第三方许可」查看相应声明。便携 ZIP 中的 `licenses.txt` 也收录了这些声明。
+Windows 构建使用 Python、PyInstaller 与 pywin32。桌面版可在「设置与备份 → 资料与备份 → 第三方许可」查看相应声明。便携 ZIP 中的 `licenses.txt` 也收录了这些声明。
 
 Windows 源码版的可选托盘入口使用本机安装的 [pywin32](https://github.com/mhammond/pywin32)。常规终端启动不依赖此组件。
 

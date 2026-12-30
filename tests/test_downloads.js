@@ -89,6 +89,16 @@ test('DMHY prefers official RSS and uses verified rows only on failure',()=>{
   assert.equal(direct.mirrored,false);
 });
 
+test('an empty mirror preserves the direct failure and a retry distinguishes a genuine empty RSS',()=>{
+  const v={site:'dmhy',a:{title:'测试'},groups:{dmhy:[]},pending:new Set(),errors:{},dmhyMirrorReason:'timeout'};
+  const status=()=>context.sourceNote('dmhy',v,releaseRows(v));
+  assert.match(status(),/连接超时，AnimeGarden 镜像暂无结果/);
+  assert.match(status(),/重试直连/);
+  v.dmhyMirrorReason=null;
+  assert.match(status(),/动漫花园 · 暂无结果/);
+  assert.doesNotMatch(status(),/镜像/);
+});
+
 test('unverified data cannot mask a source error',()=>{
   const groups={garden:[row('b','Example',{provider:'other'})]};
   const result=releaseRows({site:'dmhy',groups,errors:{dmhy:{direct:'dns'}}});

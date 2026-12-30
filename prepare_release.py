@@ -1,7 +1,6 @@
-"""Build the Windows release from the exact, reviewed source ZIP. Never uploads anything."""
+"""Build locally by default. Preparing a new GitHub snapshot is a separate offline action."""
 import argparse
 import hashlib
-import os
 from pathlib import Path
 import shutil
 import stat
@@ -11,13 +10,16 @@ import tempfile
 import zipfile
 
 from app_info import APP_NAME, VERSION, WINDOWS_PACKAGE
-from build_windows import BUILD, DATA, PUBLIC, ROOT, SDK_SHA256
+from build_windows import BUILD, DATA, PUBLIC, ROOT, build_environment
 
 LABEL = f'{APP_NAME}-{VERSION}'
 SOURCE_ZIP = f'{LABEL}-源码.zip'
 EXE = WINDOWS_PACKAGE + '.exe'
 ZIP = WINDOWS_PACKAGE + '.zip'
 ATTACHMENTS = (EXE, ZIP, 'SHA256SUMS.txt')
+DEVELOPMENT = Path('本地版') / '项目开发'
+TRIAL = DEVELOPMENT / '试用包' / f'{APP_NAME}-本地试用.exe'
+WORKSPACE_FILE = DEVELOPMENT / f'{APP_NAME}开发.code-workspace'
 
 # Do not recurse through the checkout. Untracked files, local tests, editor data
 # and user profiles must never enter a distribution just because they exist.
@@ -27,7 +29,7 @@ FILES = (
     'app_info.py app_paths.py art_preload.py bangumi.py build_windows.py cache_management.py '
     'catalog.py desktop.py detail_archive.py dmhy.py hero_art.py posters.py preload.py '
     'prepare_release.py releases.py scene_art.py season_index.py series.py server.py '
-    'windows/Window.cs windows/version.txt windows/放課後.ico windows/使用说明.txt'
+    'windows_tray.py windows/version.txt windows/放課後.ico windows/使用说明.txt'
 )
 TESTS = (
     '__init__.py check.py test_art_preload.py test_bangumi.js test_bangumi.py test_cache_management.py '
@@ -109,28 +111,52 @@ def copy_verified(source, target):
         staged.unlink(missing_ok=True)
 
 
-def publish_local(dist, archive, output, workspace=None):
+def new_snapshot_path(workspace):
+    target = workspace / 'GitHub' / LABEL
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(f'{target} 已存在，原快照已保留。日常试用请使用 --workspace。')
+    return target
+
+
+def save_outputs(dist, archive, output, workspace=None, *, prepare_github=False):
+    """Keep a trial build, a standalone build and a release snapshot separate."""
+    if prepare_github:
+        target = new_snapshot_path(workspace)
+        target.parent.mkdir(exist_ok=True)
+        # Finish the entire set before the version directory becomes visible.
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix='.prepare-') as tmp:
+            stage = Path(tmp) / LABEL
+            copy_verified(archive, stage / SOURCE_ZIP)
+            for name in ATTACHMENTS:
+                copy_verified(dist / name, stage / '发布附件' / name)
+            stage.rename(new_snapshot_path(workspace))
+        return target
+    if workspace is not None:
+        copy_verified(dist / EXE, workspace / TRIAL)
+        return workspace / TRIAL
     for name in ATTACHMENTS:
         copy_verified(dist / name, output / name)
     copy_verified(archive, output / SOURCE_ZIP)
-    if workspace is not None:
-        github = workspace / 'GitHub' / LABEL
-        copy_verified(archive, github / SOURCE_ZIP)
-        for name in ATTACHMENTS:
-            copy_verified(dist / name, github / '发布附件' / name)
-        copy_verified(dist / EXE, workspace / '给别人用' / f'{APP_NAME}.exe')
+    return output
 
 
-def main():
-    parser = argparse.ArgumentParser(description='从干净源码构建并自检放課後，只生成本机文件。')
-    parser.add_argument('--workspace', action='store_true', help='同步整理工作区的 GitHub 版与单文件 EXE')
-    args = parser.parse_args()
-    workspace = ROOT.parent.parent if args.workspace else None
-    if workspace and (ROOT.parent.name != 'GitHub' or not (workspace / f'{APP_NAME}开发.code-workspace').is_file()):
-        parser.error('未找到放課後开发工作区。独立仓库请省略 --workspace。')
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='构建并自检放課後。默认输出到 dist，所有模式均在本机完成。', allow_abbrev=False)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--workspace', action='store_true', help='日常打包，仅更新工作区的本地试用 EXE')
+    modes.add_argument('--prepare-github', action='store_true', help='发布前整理新版本快照，保留已有版本，不上传')
+    args = parser.parse_args(argv)
+    workspace = ROOT.parents[2] if args.workspace or args.prepare_github else None
+    if workspace and (ROOT != workspace / DEVELOPMENT / '源码' or not (workspace / WORKSPACE_FILE).is_file()):
+        parser.error('未找到放課後开发工作区。独立仓库请直接运行 prepare_release.py。')
+    if args.prepare_github:
+        try:
+            new_snapshot_path(workspace)
+        except FileExistsError as exc:
+            parser.error(str(exc))
     check_git_files()
-    BUILD.mkdir(exist_ok=True)
-    env = dict(os.environ, PYTHONUTF8='1')
+    env = build_environment(BUILD)
+    env['PYTHONUTF8'] = '1'
     env.pop('PYTHONPATH', None)
     with tempfile.TemporaryDirectory(dir=BUILD, prefix='release-') as folder:
         stage = Path(folder)
@@ -142,24 +168,21 @@ def main():
             package.extractall(stage)
         source = stage / LABEL
         dist = source / 'dist'
-        sdk = BUILD / 'webview2.zip'
-        if sdk.is_file() and sha256(sdk) == SDK_SHA256:
-            copy_verified(sdk, source / 'build/webview2.zip')
-        for script in ('tests/check.py', 'build_windows.py'):
-            subprocess.run([sys.executable, '-B', '-X', 'utf8', script], cwd=source, env=env, check=True)
-        if not sdk.exists():
-            copy_verified(source / 'build/webview2.zip', sdk)
-        print('正在自检桌面窗口、空收藏、保存、刷新与重新打开…', flush=True)
+        trial_args = ['--workspace', str(ROOT)] if args.workspace else []
+        for command in (['tests/check.py'], ['build_windows.py', *trial_args]):
+            subprocess.run([sys.executable, '-B', '-X', 'utf8', *command], cwd=source, env=env, check=True)
+        print('正在自检黄猫托盘、Chrome 首页、空收藏、保存与重新打开…', flush=True)
         subprocess.run([dist / EXE, '--self-test'], cwd=dist, env=env, check=True, timeout=180)
         check_windows(dist, source)
         with zipfile.ZipFile(archive) as package:
             check_source_zip(package, source)
             check_source_zip(package)
-        publish_local(dist, archive, ROOT / 'dist', workspace)
-    print(f'已通过检查，构建结果保存在 {ROOT / "dist"}')
-    if workspace:
-        print(f'给朋友只需发送 {workspace / "给别人用" / (APP_NAME + ".exe")}')
-        print(f'GitHub 文件准备在 {workspace / "GitHub" / LABEL}，尚未上传。')
+        saved = save_outputs(dist, archive, ROOT / 'dist', workspace, prepare_github=args.prepare_github)
+    print(f'自检通过，已保存到 {saved}')
+    if args.workspace:
+        print('试用 EXE 的资料保存在「本地版/桌面资料/AniTrace」。日常追番请打开黄猫快捷方式。')
+    elif args.prepare_github:
+        print('已在本机准备新版本快照。尚未上传，EXE 位于该版本的「发布附件」目录。')
 
 
 if __name__ == '__main__':

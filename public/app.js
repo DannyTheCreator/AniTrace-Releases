@@ -22,7 +22,7 @@ const descriptions={
   411427:'为了各自的秘密，黄昏、约尔和阿尼亚继续扮演一家人。一场豪华邮轮之旅，给福杰家的日常带来了新的考验。'
 };
 const sorts={rank:'综合排序',score:'已载入评分优先',new:'最新开播',old:'最早开播'};
-let all=[],index={},records={},years=[],tagNames=[],page='home',hero=0,year=currentYear,q=currentQ,limit=30,query='',status='',type='',selectedTags=[],browseYear='',sort='rank',bulk=false,chosen=new Set(),visible=[],undo=null,timer,busy=false;
+let all=[],index={},records={},years=[],tagNames=[],page='home',hero=0,year=currentYear,q=currentQ,limit=30,query='',status='',type='',selectedTags=[],browseYear='',sort='rank',bulk=false,chosen=new Set(),visible=[],undo=null,timer,pendingWrite=null;
 const modal=$('#modal');
 const resourceModal=$('#resourceModal');
 const main=$('#main');
@@ -49,6 +49,8 @@ function standardCover(a,small=false){
   return a.pic;
 }
 function coverURL(a,small=false,mode='detail'){
+  // Weekly cells are 49–62 CSS pixels wide. Upgrade only if the display needs it.
+  if(mode==='card'&&page==='schedule'&&!singleDay&&coverMode!=='original')small=true;
   if(small||coverMode==='standard'||!/^\d+$/.test(a.id))return standardCover(a,small);
   const original='/original/'+a.id;
   if(window.navigator?.onLine===false)return a.cachedOriginal?original+'?cached=1':standardCover(a);
@@ -205,7 +207,13 @@ document.addEventListener('error',e=>{
     const a=index[im.dataset.cover];
     if(!a)return im.remove();
     const src=im.getAttribute('src')||'',original=src.startsWith('/original/');
+    if(src.startsWith('/thumb/')&&!im.dataset.triedCover&&standardCover(a)?.startsWith('/cover/')){
+      im.dataset.triedCover='1';
+      im.src=standardCover(a);
+      return;
+    }
     if(original||src.startsWith('/cover/')){
+      if(!original)im.dataset.triedCover='1';
       if(original){
         delete a.cachedOriginal;
         if(src.endsWith('?cached=1')&&im.closest('.inspector')&&allowSceneDownload()){
@@ -346,7 +354,49 @@ function nextInfo(){
     if(!a.fetched&&!pending.has(id))loadInfo(a);
   }
 }
-let observer,coverObserver;
+let observer,coverObserver,landscapeObserver,landscapeTimer;
+const landscapeCards=new Set(),landscapeRequests=new Set(),landscapeRetry=new Map();
+// Leave the cover in place while a reviewed horizontal composition decodes.
+// Only visible PC cards qualify, independently of the full-library preloader.
+function upgradeLandscapes(){
+  if(!landscapeCards.size||document.hidden||!window.matchMedia?.('(min-width: 901px)').matches||
+    !allowSceneDownload()||window.navigator?.connection?.saveData)return;
+  for(const card of landscapeCards){
+    if(landscapeRequests.size>=2)break;
+    const a=index[card.dataset.id],art=a?.keyArt;
+    if(!card.isConnected||!art?.tile||art.cached||art.unavailable||tileUsesBanner(a)||
+       landscapeRequests.has(a.id)||landscapeRetry.get(a.id)>Date.now())continue;
+    const generation=sceneGeneration,image=new Image();
+    landscapeRequests.add(a.id);
+    image.fetchPriority='low';
+    image.src=keyArtURL(a);
+    image.decode().then(()=>{
+      if(generation===sceneGeneration&&a.keyArt===art)markKeyArtCached(a);
+    }).catch(()=>landscapeRetry.set(a.id,Date.now()+90000)).finally(()=>{
+      landscapeRequests.delete(a.id);
+      if(generation===sceneGeneration)upgradeLandscapes();
+    });
+  }
+}
+function observeLandscapes(){
+  landscapeObserver?.disconnect();
+  landscapeCards.clear();
+  if(!['home','stats'].includes(page))return;
+  landscapeObserver=new IntersectionObserver(entries=>{
+    for(const {target,intersectionRatio} of entries){
+      if(intersectionRatio>=.5)landscapeCards.add(target);
+      else landscapeCards.delete(target);
+    }
+    // Scrolling through a row should not request every poster along the way.
+    window.clearTimeout(landscapeTimer);
+    landscapeTimer=window.setTimeout(upgradeLandscapes,300);
+  },{threshold:.5});
+  for(const card of document.querySelectorAll('.film[data-id]')){
+    if(!card.closest('.chart')&&index[card.dataset.id]?.keyArt?.tile)landscapeObserver.observe(card);
+  }
+}
+window.addEventListener('online',upgradeLandscapes);
+document.addEventListener('visibilitychange',upgradeLandscapes);
 function startPoster(el,priority=false){
   for(const image of el.querySelectorAll('img[data-pending-src]')){
     // Cache contents and data saving can change while the card is offscreen.
@@ -363,6 +413,7 @@ function startPoster(el,priority=false){
 function hydrate(){
   observer?.disconnect();
   coverObserver?.disconnect();
+  observeLandscapes();
   watchCardImages();
   queue.clear();
   coverObserver=new IntersectionObserver(entries=>{
@@ -370,7 +421,7 @@ function hydrate(){
       coverObserver.unobserve(e.target);
       startPoster(e.target);
     }
-  },{rootMargin:page==='movies'||coverMode==='original'?'0px':'0px 0px 350px'});
+  },{rootMargin:page==='movies'||page==='schedule'&&!singleDay||coverMode==='original'?'0px':'0px 0px 350px'});
   observer=new IntersectionObserver(entries=>{
     for(const e of entries)if(e.isIntersecting){
       observer.unobserve(e.target);
@@ -669,9 +720,31 @@ function recordFields(a,r){
       <textarea name="note" maxlength="2000" placeholder="写下喜欢的片段，或此刻的感受…">${esc(r.note)}</textarea>
     </label>`;
 }
-function editRecord(a){
+function readDraft(form){
+  const d=Object.fromEntries(new FormData(form));
+  return {...d,score:Number(d.score||0),progress:+d.progress};
+}
+function mergeDraft(original,draft,latest){
+  if(!latest)return draft;
+  const base=original||{status:'wish',progress:0,score:0,date:'',note:''};
+  const merged={...draft};
+  // Status and episode count are one decision. Keep them together.
+  for(const fields of [['status','progress'],['score'],['date'],['note']]){
+    if(fields.every(k=>draft[k]===base[k]))for(const k of fields)merged[k]=latest[k];
+  }
+  return merged;
+}
+function recordConflict(id){
+  const latest=records[id];
+  if(!latest)return '<div class="recordConflict" role="alert">这部作品已移出收藏。草稿仍在，保存会重新加入收藏。</div>';
+  const summary=[states[latest.status],latest.progress+' 集',latest.score?latest.score+' 分':'未评分',latest.date].filter(Boolean).join(' · ');
+  return '<div class="recordConflict" role="alert">本机记录已更新。已保留你的修改，请核对后再保存。'+
+    '<div class="line"><b>最新记录 · '+esc(summary)+'</b>'+btn('edit',id,'采用最新记录','plain')+'</div>'+
+    '<div class="latestNote">'+esc(latest.note||'暂无随手记')+'</div></div>';
+}
+function editRecord(a,draft){
   if(!a.day&&!a.fetched&&!pending.has(a.id)&&/^\d+$/.test(a.id))loadInfo(a);
-  const r=records[a.id]||{};
+  const r=draft||records[a.id]||{};
   const art=a.banner?bannerURL(a):coverURL(a,false,'editor');
   popup('编辑记录',`<div class="recordBody">
     <div class="recordWork" ${artDirection(a)}>
@@ -684,14 +757,15 @@ function editRecord(a){
       </div>
       <div id="workDetails" hidden>${workDetails(a)}</div>
     </div>
-    <form id="entryForm" data-id="${a.id}">${recordFields(a,r)}</form>
+    <form id="entryForm" data-id="${a.id}">${draft?recordConflict(a.id):''}${recordFields(a,r)}</form>
   </div>
   <div class="end recordActions">
-    ${r.status?btn('remove',a.id,icon('trash-2',16)+'移出收藏','danger'):''}
+    ${records[a.id]?btn('remove',a.id,icon('trash-2',16)+'移出收藏','danger'):''}
     ${btn('close','','取消','secondary')}
-    <button class="primary" type="submit" form="entryForm">${icon('check',18)}保存记录</button>
+    <button class="primary" type="submit" form="entryForm">${icon('check',18)}${draft?'确认保存':'保存记录'}</button>
   </div>`,'recordDialog');
   const form=$('#entryForm');
+  form.baseRecord=records[a.id]||null;
   syncProgress(form,a);
   form.elements.date.parentElement.classList.toggle('hasDate',!!r.date);
   // Don't preview a rating just because the new dialog opened under the pointer.
@@ -703,16 +777,17 @@ function editRecord(a){
   };
   stars.onpointerleave=stars.onkeydown=()=>delete stars.parentElement.dataset.preview;
 }
-function syncProgress(form,a){
+function syncProgress(form,a,selected=false){
   const {progress,status}=form.elements;
   const total=a.eps;
-  progress.max=total||99999;
-  if(status.value==='done'&&total)progress.value=total;
+  const saved=form.baseRecord;
+  progress.max=Math.max(total||99999,saved?.progress||0);
+  if(status.value==='done'&&total&&(selected||saved?.status!=='done'))progress.value=total;
   $('#episodeTotal').textContent=total?'/ '+total+' 集':'集';
   $('.stepper').style.setProperty('--watched',total?Math.min(1,Math.max(0,+progress.value/total)):0);
   $('.stepper').classList.toggle('longSeries',total>=1000);
   $('.stepper [data-v="-1"]').disabled=!+progress.value;
-  $('.stepper [data-v="1"]').disabled=+progress.value>=+progress.max;
+  $('.stepper [data-v="1"]').disabled=+progress.value>=(total||99999);
 }
 function editProgress(form){
   const a=index[form.dataset.id],{progress,status}=form.elements;
@@ -732,8 +807,8 @@ function setPalette(value){
   $('meta[name=theme-color]').content=getComputedStyle(root).backgroundColor;
 }
 function settings(){
-  const desktop=document.documentElement.hasAttribute('data-desktop');
-  const db=desktop?'%LOCALAPPDATA%/AniTrace/data/user.db':'data/user.db';
+  const desktop=document.documentElement.dataset.desktop;
+  const db=desktop?esc(desktop)+'/data/user.db':'data/user.db';
   const current=document.documentElement.dataset.palette||'amber';
   const appearance=document.documentElement.dataset.appearance||'dark';
   popup('设置与备份',`<div class="settingsTabs tabs" role="group" aria-label="设置分类">
@@ -767,7 +842,7 @@ function settings(){
   </section>
   <section id="backup" hidden>
   <h4>${icon('hard-drive')} 本地资料库</h4><p>已收录 ${all.length.toLocaleString()} 部番剧，个人收藏 ${Object.keys(records).length} 部。观看记录仅保存到本机的 ${db}。</p>
-  ${desktop?'<p>Windows 桌面版 · <a href="/licenses.txt" target="_blank">第三方许可</a></p>':''}
+  ${desktop?'<p>Windows 启动器 · <a href="/licenses.txt" target="_blank">第三方许可</a></p><p>关闭标签页后服务仍会运行。右键任务栏中的黄猫，选择「停止服务并退出」。</p>':''}
   <div class="actions">${btn('export','',icon('download')+'导出记录','primary')}${btn('import','',icon('upload')+'导入记录','secondary')}</div>
   <input type="file" id="file" accept=".json" hidden>
   <p>导入后合并到现有收藏，同一作品优先保留本机记录。</p>
@@ -797,37 +872,125 @@ function makeRecord(id,st){
   const old=records[id]||{};
   return {...old,status:st,progress:st==='done'&&index[id].eps?index[id].eps:(old.progress||0),updated:Date.now()};
 }
-async function save(changes,msg,rev=true){
-  if(busy)return;
-  busy=true;
-  const previous=Object.fromEntries(Object.keys(changes).map(id=>[id,records[id]||null]));
+function saveFailure(owner,message){
+  if(!owner||!modal.open||owner!==modal.firstElementChild)return toast(message);
+  owner.querySelector('.failure')?.remove();
+  owner.insertAdjacentHTML('beforeend','<p class="failure" role="alert">'+esc(message)+'</p>');
+  modal.scrollTop=0;
+}
+function save(changes,msg,options={}){
+  // Build relative changes only after earlier writes have committed. A failure
+  // stops the pending series of clicks until the user can review the result.
+  const owner=modal.open?modal.firstElementChild:null;
+  if(owner?.ariaBusy==='true')return;
+  const form=owner&&modal.querySelector('#entryForm');
+  if(owner)owner.ariaBusy='true';
+  if(form)form.inert=true;
+  const next=(pendingWrite||Promise.resolve(true))
+    .then(ok=>ok&&writeLibrary(changes,msg,options,owner))
+    .finally(()=>{
+      if(pendingWrite===next)pendingWrite=null;
+      if(owner)owner.ariaBusy='false';
+      if(form)form.inert=false;
+    });
+  pendingWrite=next;
+  return next;
+}
+async function writeLibrary(changes,msg,{importing,reverse,expected,batch},owner){
+  if(typeof changes==='function')changes=changes();
+  if(!changes)return true;
+  const ids=Object.keys(changes);
+  let previous=expected||Object.fromEntries(ids.map(id=>[id,records[id]||null]));
+  const body=importing?changes:{changes,expected:previous};
+  if(reverse&&ids.some(id=>changes[id]?.progress>(index[id]?.eps||99999)))body.restore=true;
+  let saved;
   try{
-    const res=await fetch('/api/library',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(changes)});
+    const res=await fetch(importing?'/api/library/import':'/api/library',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
+    });
+    if(res.status===409){
+      records=await res.json();
+      undo=null;
+      render(stripOffsets());
+      const form=owner&&modal.open&&owner===modal.firstElementChild&&modal.querySelector('#entryForm');
+      if(form){
+        const id=form.dataset.id;
+        editRecord(index[id],mergeDraft(form.baseRecord,readDraft(form),records[id]));
+      }else saveFailure(owner,'记录已有变化，本次操作未生效。请核对最新记录后重试。');
+      return false;
+    }
     if(!res.ok)throw Error();
-    records=await res.json();
-    modal.close();bulk=false;chosen.clear();
-    const restore=!rev&&undo?.origin;
-    const before=inspector?captureInspector():restore;
-    undo=rev?{records:previous}:null;
-    if(restore&&!inspector)inspector=restore.selection;
-    if(inspector&&Object.hasOwn(previous,inspector.id)&&previous[inspector.id]?.progress!==records[inspector.id]?.progress){
-      delete inspector.range;
-    }
-    render(stripOffsets());
-    if(before){
-      if(!inspector&&undo)undo.origin=before;
-      restoreInspector(before);
-      syncURL();
-    }
-    toast(msg,rev);
+    saved=await res.json();
   }catch{
-    if(modal.open){
-      modal.querySelector('.failure')?.remove();
-      const head=modal.querySelector('.dialogHead');
-      head.insertAdjacentHTML('beforeend','<p class="failure" role="alert">未能保存，请检查输入或本地服务。</p>');
-      modal.scrollTop=0;
-    }else toast('保存失败，请检查本地服务');
-  }finally{busy=false}
+    saveFailure(owner,'未能保存，请检查输入或本地服务。');
+    return false;
+  }
+  if(importing){
+    records=saved.records;
+    previous=Object.fromEntries(saved.imported.map(id=>[id,null]));
+    const count=saved.imported.length,skipped=ids.length-count;
+    msg=count?'已导入 '+count+' 部':'没有需要导入的新记录';
+    if(skipped)msg+='，跳过 '+skipped+' 部'+(saved.invalid?'（'+saved.invalid+' 条记录无效）':'');
+  }else records=saved;
+  if(owner&&modal.open&&owner===modal.firstElementChild)modal.close();
+  if(batch&&batch.length===chosen.size&&batch.every(id=>chosen.has(id))){bulk=false;chosen.clear()}
+  const restore=reverse?.origin;
+  const before=inspector?captureInspector():restore;
+  undo=!reverse&&Object.keys(previous).length?{records:previous}:null;
+  if(restore&&!inspector)inspector=restore.selection;
+  if(inspector&&Object.hasOwn(previous,inspector.id)&&previous[inspector.id]?.progress!==records[inspector.id]?.progress){
+    delete inspector.range;
+  }
+  render(stripOffsets());
+  if(before){
+    if(!inspector&&undo)undo.origin=before;
+    restoreInspector(before);
+    syncURL();
+  }
+  toast(typeof msg==='function'?msg():msg,!!undo);
+  return true;
+}
+function saveProgress(id,episode,title){
+  return save(()=>{
+    const progress=episode?+episode:(records[id]?.progress||0)+1;
+    if(progress<1||progress>(index[id].eps||99999)||records[id]?.progress===progress)return;
+    return {[id]:{...makeRecord(id,progress===index[id].eps?'done':'watch'),progress}};
+  },()=>title+(records[id].status==='done'?'已看完':'已看到第 '+records[id].progress+' 集'));
+}
+async function commitBatch(state){
+  if(!chosen.size)return toast('请先选择番剧');
+  const buttons=document.querySelectorAll('#batch [data-do=commit]');
+  if(buttons[0]?.disabled)return;
+  const batch=[...chosen];
+  for(const button of buttons)button.disabled=true;
+  try{
+    await save(()=>Object.fromEntries(batch.map(id=>[id,makeRecord(id,state)])),
+      batch.length+' 部已标记为'+states[state],{batch});
+  }finally{
+    for(const button of buttons)button.disabled=false;
+  }
+}
+async function readJSON(url){
+  const res=await fetch(url);
+  if(!res.ok)throw Error('读取失败 '+url);
+  return res.json();
+}
+function recordMap(value){
+  return value&&typeof value==='object'&&!Array.isArray(value);
+}
+async function exportRecords(){
+  const owner=modal.firstElementChild;
+  try{
+    if(pendingWrite&&!await pendingWrite)throw Error();
+    const latest=await readJSON('/api/library');
+    if(!recordMap(latest))throw Error();
+    if(!modal.open||owner!==modal.firstElementChild)return;
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(new Blob([JSON.stringify({app:backupId,version:1,records:latest},null,2)],{type:'application/json'}));
+    link.download=appName+'-'+localDate()+'.json';
+    link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);
+    owner.querySelector('.failure')?.remove();
+  }catch{saveFailure(owner,'未能读取最新收藏，请检查本地服务后再导出。')}
 }
 document.addEventListener('click',e=>{
   if(e.target instanceof HTMLDialogElement){
@@ -841,6 +1004,8 @@ document.addEventListener('click',e=>{
     e.preventDefault();
   }
   const v=el.dataset.v;
+  if(el.dataset.do==='retryStart')return location.reload();
+  if(!catalogReady)return;
   switch(el.dataset.do){
     case 'nav':return go(v);
     case 'shelf':return navigate(v,'',true,{
@@ -925,16 +1090,13 @@ document.addEventListener('click',e=>{
     case 'rate':return quickPanel(index[v]);
     case 'setRate':{
       const [id,n]=v.split(':');
-      return save({[id]:{...makeRecord(id,watched(index[id])||'watch'),score:+n}},+n?'我的评分 · '+n+' 分':'评分已清除');
+      return save(()=>({[id]:{...(records[id]||makeRecord(id,'watch')),score:+n,updated:Date.now()}}),+n?'我的评分 · '+n+' 分':'评分已清除');
     }
-    case 'follow':return save({[v]:makeRecord(v,'watch')},'《'+index[v].title+'》已加入在看');
+    case 'follow':return save(()=>!records[v]&&{[v]:makeRecord(v,'watch')},'《'+index[v].title+'》已加入在看');
     case 'advance':case 'watchedTo':{
       const [id,episode]=v.split(':');
-      const progress=episode?+episode:(records[id]?.progress||0)+1;
-      const done=progress===index[id].eps;
-      if(progress<1||progress>(index[id].eps||99999))return;
       const title=el.closest('.progressBox')?'':'《'+index[id].title+'》';
-      return save({[id]:{...makeRecord(id,done?'done':'watch'),progress}},title+(done?'已看完':'已看到第 '+progress+' 集'));
+      return saveProgress(id,episode,title);
     }
     case 'heat':{const [y,n]=v.split('-').map(Number);go('atlas');full=true;return changePeriod(y,n)}
     case 'filters':{
@@ -956,9 +1118,7 @@ document.addEventListener('click',e=>{
     }
     case 'selectAll':
       if(chosen.size===Math.min(visible.length,limit))chosen.clear();else visible.slice(0,limit).forEach(a=>chosen.add(a.id));break;
-    case 'commit':
-      if(!chosen.size)return toast('请先选择番剧');
-      return save(Object.fromEntries([...chosen].map(id=>[id,makeRecord(id,v)])),chosen.size+' 部已标记为'+states[v]);
+    case 'commit':return commitBatch(v);
     case 'more':return appendResults(e.detail===0);
     case 'toTop':
       window.scrollTo({top:0,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
@@ -967,18 +1127,16 @@ document.addEventListener('click',e=>{
     case 'open':return navigate('detail',v);
     case 'mark':return quickPanel(index[v]);
     case 'quick':{
-      const [id,st]=v.split(':');return save({[id]:makeRecord(id,st)},'已标记为'+states[st]);
+      const [id,st]=v.split(':');return save(()=>({[id]:makeRecord(id,st)}),'已标记为'+states[st]);
     }
-    case 'remove':return save({[v]:null},'已移出收藏');
-    case 'undo':if(undo)return save(undo.records,'已撤销',false);return;
+    case 'remove':{
+      const form=$('#entryForm');
+      return save({[v]:null},'已移出收藏',{expected:form?{[v]:form.baseRecord}:undefined});
+    }
+    case 'undo':if(undo&&!pendingWrite)return save(undo.records,'已撤销',{reverse:undo});return;
     case 'close':return el.closest('dialog').close();
     case 'settings':return settings();
-    case 'export':{
-      const link=document.createElement('a');
-      link.href=URL.createObjectURL(new Blob([JSON.stringify({app:backupId,version:1,records},null,2)],{type:'application/json'}));
-      link.download=appName+'-'+localDate()+'.json';
-      link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);return;
-    }
+    case 'export':return exportRecords();
     case 'import':return $('#file').click();
   }
   refreshView(el.dataset.do);
@@ -1003,17 +1161,18 @@ document.addEventListener('change',async e=>{
     setPalette(t.value);
     try{localStorage.setItem('palette',t.value)}catch{}
   }
-  if(t.name==='status')syncProgress(t.form,index[t.form.dataset.id]);
+  if(t.name==='status')syncProgress(t.form,index[t.form.dataset.id],true);
   if(t.name==='score')updateScore(t.form);
   if(t.name==='date')t.parentElement.classList.toggle('hasDate',!!t.value);
   if(t.id==='file'&&t.files[0]){
+    const file=t.files[0],owner=modal.firstElementChild;
+    t.value='';
+    let data;
     try{
-      const data=JSON.parse(await t.files[0].text());
-      if(data.app!==backupId||data.version!==1||!data.records||typeof data.records!=='object'||Array.isArray(data.records))throw Error();
-      const changes=Object.fromEntries(Object.entries(data.records).filter(([k,r])=>Object.hasOwn(index,k)&&!records[k]&&r));
-      if(!Object.keys(changes).length){modal.close();return toast('没有需要导入的新记录')}
-      await save(changes,'已导入 '+Object.keys(changes).length+' 部');
-    }catch{modal.close();toast('请选择'+appName+'导出的 JSON 备份')}
+      data=JSON.parse(await file.text());
+      if(data.app!==backupId||data.version!==1||!recordMap(data.records))throw Error();
+    }catch{return saveFailure(owner,'请选择'+appName+'导出的 JSON 备份')}
+    if(modal.open&&owner===modal.firstElementChild)return save(data.records,'',{importing:true});
   }
 });
 document.addEventListener('input',e=>{
@@ -1022,10 +1181,10 @@ document.addEventListener('input',e=>{
   if(t.name==='note')$('#noteLength').textContent=t.value.length;
 });
 document.addEventListener('submit',e=>{
+  if(e.target.id!=='entryForm')return;
   e.preventDefault();
-  const f=e.target,id=f.dataset.id,d=Object.fromEntries(new FormData(f));
-  if(d.status==='done'&&index[id].eps)d.progress=index[id].eps;
-  save({[id]:{...d,score:Number(d.score||0),progress:+d.progress,updated:Date.now()}},'观看记录已保存');
+  const f=e.target,id=f.dataset.id;
+  save({[id]:{...readDraft(f),updated:Date.now()}},'观看记录已保存',{expected:{[id]:f.baseRecord}});
 });
 const searchInput=$('#query');
 let catalogReady=false,composingSearch=false;
@@ -1063,19 +1222,97 @@ document.addEventListener('keydown',e=>{
   if(e.key==='/'&&e.target!==searchInput){e.preventDefault();searchInput.focus();searchInput.select()}
   if(e.key==='Escape'&&bulk){bulk=false;chosen.clear();render()}
 });
+let dayTimer;
+function checkLocalDay(){
+  if(!catalogReady||document.hidden)return;
+  window.clearTimeout?.(dayTimer);
+  const date=new Date(),midnight=new Date(date.getFullYear(),date.getMonth(),date.getDate()+1);
+  // Keep an open draft, an expanded preview or a batch selection in place.
+  if(date.toDateString()!==now.toDateString()&&(bulk||inspector||document.querySelector('dialog[open]'))){
+    dayTimer=window.setTimeout?.(checkLocalDay,30000);
+    return;
+  }
+  dayTimer=window.setTimeout?.(checkLocalDay,midnight-date+50);
+  if(updateLocalDay(date)&&['home','schedule','atlas'].includes(page)){
+    render(stripOffsets());
+    syncURL();
+  }
+}
+window.addEventListener('focus',checkLocalDay);
+document.addEventListener('visibilitychange',checkLocalDay);
+document.addEventListener('close',checkLocalDay,true);
+function registerTitle(a){
+  indexNames(a);
+  a.initialScore=a.score;a.initialVotes=a.votes;
+  if(a.aid&&!byAid.has(a.aid))byAid.set(a.aid,a);
+  a.rank=priority.includes(a.id)?priority.indexOf(a.id):100;
+  index[a.id]=a;
+}
+function applyCalendar(items){
+  // Keep existing objects alive for open cards, artwork and pending edits.
+  if(!Array.isArray(items)||!items.length||items.some(d=>!d||!/^\d+$/.test(d.id)||
+    !Number.isInteger(d.day)||d.day<1||d.day>7||!d.title||!Array.isArray(d.aliases)||!Array.isArray(d.tags)))return false;
+  const current=new Set(items.map(d=>d.id));
+  if(current.size!==items.length)return false;
+  let moved=false;
+  for(const a of all)if(a.day&&!current.has(a.id)){delete a.day;moved=true}
+  for(const d of items){
+    const a=index[d.id];
+    if(!a){
+      registerTitle(d);
+      all.push(d);
+      if(!years.includes(d.year))years=[...years,d.year].sort((x,y)=>y-x);
+      moved=true;
+      continue;
+    }
+    if(a.day!==d.day){a.day=d.day;moved=true}
+    const renamed=a.title!==d.title||a.jp!==d.jp||JSON.stringify(a.aliases)!==JSON.stringify(d.aliases);
+    if(renamed)syncNames(a,d);
+    const pic=a.pic;
+    let changed=renamed;
+    for(const k of ['score','votes','eps','summary','pic']){
+      if(d[k]&&d[k]!==a[k]){a[k]=d[k];changed=true}
+    }
+    if(changed){
+      a.initialScore=a.score;a.initialVotes=a.votes;
+      refreshMetadata(a,pic);
+      if(page==='detail'&&a.id===activeId&&!modal.open)repaintDetails(a,'subject');
+    }
+  }
+  if(moved&&!bulk&&!inspector&&!modal.open&&!resourceModal.open&&['schedule','home','atlas'].includes(page)){
+    render(stripOffsets());
+  }
+  return true;
+}
+let calendarBusy=false,calendarTimer,calendarDue=0;
+async function syncCalendar(){
+  if(!catalogReady||calendarBusy||document.hidden||window.navigator?.onLine===false||Date.now()<calendarDue)return;
+  calendarBusy=true;
+  let retry=60;
+  try{
+    const res=await fetch('/api/calendar',{signal:window.AbortSignal?.timeout?.(15000)});
+    if(!res.ok)return;
+    const data=await res.json();
+    if(applyCalendar(data.items))retry=Math.min(86400,Math.max(1,data.retryAfter||60));
+  }catch{/* Keep the last complete schedule if the local service is restarting. */}
+  finally{
+    calendarBusy=false;
+    calendarDue=Date.now()+retry*1000;
+    window.clearTimeout?.(calendarTimer);
+    calendarTimer=window.setTimeout?.(syncCalendar,retry*1000+50);
+  }
+}
+window.addEventListener('online',syncCalendar);
+document.addEventListener('visibilitychange',syncCalendar);
 async function init(){
   syncArtworkMode();
   window.navigator?.connection?.addEventListener?.('change',syncArtworkMode);
   try{setPalette(localStorage.getItem('palette')||'amber')}catch{}
   for(const i of document.querySelectorAll('[data-icon]'))i.outerHTML=icon(i.dataset.icon,i.dataset.icon==='settings'?21:17);
-  [all,records]=await Promise.all(['/api/catalog','/api/library'].map(url=>fetch(url).then(r=>r.json())));
-  index=Object.fromEntries(all.map(a=>{
-    indexNames(a);
-    a.initialScore=a.score;a.initialVotes=a.votes;
-    if(a.aid&&!byAid.has(a.aid))byAid.set(a.aid,a);
-    a.rank=priority.includes(a.id)?priority.indexOf(a.id):100;
-    return [a.id,a];
-  }));
+  [all,records]=await Promise.all(['/api/catalog','/api/library'].map(readJSON));
+  if(!Array.isArray(all)||!recordMap(records))throw Error('资料格式有误');
+  index={};
+  all.forEach(registerTitle);
   const counts=new Map();
   for(const a of all)for(const t of a.tags)counts.set(t,(counts.get(t)||0)+1);
   tagNames=[...counts.keys()].sort((a,b)=>counts.get(b)-counts.get(a));
@@ -1086,6 +1323,11 @@ async function init(){
   }catch{}
   route();
   catalogReady=true;
+  checkLocalDay();
+  window.setTimeout?.(syncCalendar,0);
   if(searchInput.value)searchCatalog();
 }
-init().catch(e=>{console.error(e); main.innerHTML='<div class="empty">读取番剧库失败，请检查本地服务并刷新页面。</div>'});
+init().catch(e=>{
+  console.error(e);
+  main.innerHTML='<div class="empty" role="alert">读取番剧库或收藏失败，请检查本地服务。'+btn('retryStart','','重新读取','secondary')+'</div>';
+});

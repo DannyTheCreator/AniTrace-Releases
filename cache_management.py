@@ -4,6 +4,7 @@ from functools import wraps
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 import threading
@@ -103,8 +104,8 @@ def paused(settings):
     return preferences(settings)['paused']
 
 
-def images(root, suffixes=('.jpg',)):
-    """Yield regular image files at the top level only."""
+def image_entries(root, suffixes=('.jpg',)):
+    """Reuse directory metadata for regular image files at the top level only."""
     try:
         _check_directory(root)
         entries = os.scandir(root)
@@ -119,7 +120,12 @@ def images(root, suffixes=('.jpg',)):
             except FileNotFoundError:
                 continue
             if stat.S_ISREG(info.st_mode) and not _is_link(info):
-                yield Path(entry.path), info.st_size
+                yield entry.name, info
+
+
+def images(root, suffixes=('.jpg',)):
+    for name, info in image_entries(root, suffixes):
+        yield root / name, info.st_size
 
 
 def _remove(path, size, deleted, thumbnail_item):
@@ -146,6 +152,15 @@ def _remove(path, size, deleted, thumbnail_item):
     return True
 
 
+def image_key(path):
+    """A reviewed replacement can coexist with the previous <id>.hero."""
+    if path.suffix == '.hero':
+        versioned = re.fullmatch(r'([0-9]+)\.[0-9a-f]{16}', path.stem)
+        if versioned:
+            return versioned[1]
+    return path.stem
+
+
 def _scan(worker, files, clear=None):
     usage = {}
     available = set()
@@ -153,7 +168,7 @@ def _scan(worker, files, clear=None):
     for group, items in files.items():
         usage[group] = totals = dict(count=0, bytes=0)
         for path, size in items:
-            key = path.stem
+            key = image_key(path)
             if key not in worker.catalog or (group != 'thumbs' and path.suffix != '.scene' and not key.isdecimal()):
                 continue
             if clear in (group, 'all'):

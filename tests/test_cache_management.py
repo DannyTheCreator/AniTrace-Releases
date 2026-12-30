@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from app_paths import cache_dir
+from app_paths import cache_dir, desktop_profile
 import bangumi
 import cache_management
 import posters
@@ -18,6 +18,25 @@ import server
 
 
 class CacheLayoutTest(unittest.TestCase):
+    def test_trial_profile_is_local_and_does_not_capture_self_tests_or_releases(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            dev = root / '本地版/项目开发'
+            trial = dev / '试用包/放課後-本地试用.exe'
+            trial.parent.mkdir(parents=True)
+            appdata = root / 'AppData'
+            normal = (appdata / 'AniTrace', '%LOCALAPPDATA%/AniTrace')
+            self.assertEqual(desktop_profile(trial, appdata), normal)
+            (dev / '放課後开发.code-workspace').touch()
+            home, label = desktop_profile(trial, appdata)
+            self.assertEqual(home, root / '本地版/桌面资料/AniTrace')
+            self.assertEqual(label, '本地版/桌面资料/AniTrace')
+            self.assertEqual(cache_dir('thumbs', home=home), home / 'data/cache/thumbs')
+            isolated = root / 'temporary'
+            self.assertEqual(desktop_profile(trial, isolated, self_test=True)[0], isolated / 'AniTrace')
+            self.assertEqual(desktop_profile(trial.with_name('放課後-1.1.0-win-x64.exe'), appdata), normal)
+            self.assertFalse(appdata.exists())
+
     def test_desktop_first_run_is_on_demand_and_respects_opt_in(self):
         with tempfile.TemporaryDirectory() as folder:
             data = Path(folder)
