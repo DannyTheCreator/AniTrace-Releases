@@ -2,6 +2,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -52,17 +53,34 @@ class DistributionTests(unittest.TestCase):
             self.assertFalse(Path(name).is_absolute())
             self.assertNotIn('..', Path(name).parts)
         for folder, assets in [('public', build_windows.PUBLIC), ('data', build_windows.DATA)]:
-            self.assertEqual({p for p in names if p.startswith(folder + '/')},
-                             {f'{folder}/{part}' for part in assets.split()})
-        self.assertIn('tests/test_distribution.py', names)
+            self.assertEqual({p for p in names if p.startswith(f'src/{folder}/')},
+                             {f'src/{folder}/{part}' for part in assets.split()})
+        self.assertIn('src/tests/test_distribution.py', names)
+        self.assertIn('README.md', names)
+        self.assertIn('docs/README.md', names)
+        self.assertIn('src/server.py', names)
         self.assertIn('.github/workflows/windows.yml', names)
-        self.assertIn('windows/放課後.ico', names)
-        self.assertIn('后台运行放課後.pyw', names)
+        self.assertIn('src/windows/放課後.ico', names)
+        self.assertIn('src/后台运行放課後.pyw', names)
+
+    def test_document_links_are_part_of_the_source_package(self):
+        names = set(release.SOURCES)
+        for doc in (p for p in names if p.endswith('.md')):
+            text = (release.ROOT / doc).read_text('utf8')
+            for target in re.findall(r'(?:\]\(|(?:href|src)=")([^")#\s]+)', text):
+                if '://' in target:
+                    continue
+                with self.subTest(doc=doc, target=target):
+                    relative = (release.ROOT / doc).parent / target
+                    path = relative.resolve().relative_to(release.ROOT).as_posix()
+                    self.assertTrue(path in names or any(p.startswith(path + '/') for p in names),
+                                    f'Link missing from the source ZIP: {target}')
 
     def test_export_does_not_scan_nearby_personal_files_and_detects_changes(self):
-        sample = ['README.md', 'data/catalog.json', 'public/app.js']
+        sample = ['README.md', 'src/data/catalog.json', 'src/public/app.js']
         for name in sample + ['.env', 'backup.json', 'data/user.db', 'data/cache_settings.json',
-                              'data/cache/thumbs/1.jpg', 'public/art/1.jpg', 'tests/test_local.py',
+                              'src/data/user.db', 'src/data/cache/thumbs/1.jpg', 'src/public/art/1.jpg',
+                              'src/tests/test_local.py',
                               '.git/config', 'build/secret.log', 'dist/old.exe', 'references/notes.md']:
             path = self.folder / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -73,7 +91,7 @@ class DistributionTests(unittest.TestCase):
             with zipfile.ZipFile(output) as archive:
                 release.check_source_zip(archive, self.folder)
                 self.assertEqual(archive.namelist(), [release.LABEL + '/' + n for n in sample])
-                (self.folder / 'public/app.js').write_bytes(b'changed')
+                (self.folder / 'src/public/app.js').write_bytes(b'changed')
                 with self.assertRaisesRegex(ValueError, 'app.js'):
                     release.check_source_zip(archive, self.folder)
             with zipfile.ZipFile(output, 'a') as archive:

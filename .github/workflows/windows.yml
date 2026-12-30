@@ -12,6 +12,9 @@ permissions:
 
 jobs:
   test:
+    defaults:
+      run:
+        working-directory: src
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -30,6 +33,9 @@ jobs:
       - run: git diff --exit-code
 
   windows:
+    defaults:
+      run:
+        working-directory: src
     needs: test
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
@@ -64,9 +70,9 @@ jobs:
           name: 放課後-windows-x64
           if-no-files-found: error
           path: |
-            dist/放課後-*-win-x64.exe
-            dist/放課後-*-win-x64.zip
-            dist/SHA256SUMS.txt
+            src/dist/放課後-*-win-x64.exe
+            src/dist/放課後-*-win-x64.zip
+            src/dist/SHA256SUMS.txt
 
   draft:
     needs: windows

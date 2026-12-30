@@ -1,25 +1,31 @@
 # Keep local collections, backups and cache files out of Git.
-/data/*
+/src/data/*
+/src/public/bgm/
+/src/public/covers/
+/src/public/art/
+/src/public/licenses.txt
+# Keep earlier checkouts' runtime data private after an upgrade.
+/data/
+/public/art/
 /public/bgm/
 /public/covers/
-/public/art/
 /public/licenses.txt
 *.db*
 *.sqlite*
 *.json
 
 # Only the distributed snapshots belong in the repository.
-!/data/catalog.json
-!/data/bangumi_titles.json
-!/data/bangumi_details.jsonl
-!/data/calendar.json
-!/data/cover_sources.json
-!/data/extra.json
-!/data/hero_art.json
-!/data/official_sites.json
-!/data/posters.json
-!/data/season_covers.json
-!/data/season_index.json
+!/src/data/catalog.json
+!/src/data/bangumi_titles.json
+!/src/data/bangumi_details.jsonl
+!/src/data/calendar.json
+!/src/data/cover_sources.json
+!/src/data/extra.json
+!/src/data/hero_art.json
+!/src/data/official_sites.json
+!/src/data/posters.json
+!/src/data/season_covers.json
+!/src/data/season_index.json
 
 # Logs, local configuration and signing keys
 *.log

@@ -10,7 +10,9 @@ import tempfile
 import zipfile
 
 from app_info import APP_NAME, VERSION, WINDOWS_PACKAGE
-from build_windows import BUILD, DATA, PUBLIC, ROOT, build_environment
+from build_windows import BUILD, DATA, PUBLIC, ROOT as APP_ROOT, build_environment
+
+ROOT = APP_ROOT.parent
 
 LABEL = f'{APP_NAME}-{VERSION}'
 SOURCE_ZIP = f'{LABEL}-源码.zip'
@@ -23,8 +25,15 @@ WORKSPACE_FILE = DEVELOPMENT / f'{APP_NAME}开发.code-workspace'
 
 # Do not recurse through the checkout. Untracked files, local tests, editor data
 # and user profiles must never enter a distribution just because they exist.
+REPOSITORY_FILES = (
+    '.gitattributes .gitignore .github/workflows/windows.yml README.md '
+    'docs/README.md docs/tracking.md docs/artwork.md docs/privacy.md '
+    'docs/assets/wordmark.svg docs/assets/download.svg docs/assets/portable.svg '
+    'docs/assets/home.jpg docs/assets/schedule.jpg docs/assets/progress.jpg '
+    'docs/assets/library.jpg docs/assets/stats.jpg'
+)
 FILES = (
-    '.gitattributes .gitignore .github/workflows/windows.yml AGENTS.md BUILD.md NOTICE.md README.md '
+    'AGENTS.md BUILD.md NOTICE.md README.md '
     'requirements-build.txt 启动放課後.cmd 后台运行放課後.pyw '
     'app_info.py app_paths.py art_preload.py bangumi.py build_windows.py cache_management.py '
     'catalog.py desktop.py detail_archive.py dmhy.py hero_art.py posters.py preload.py '
@@ -37,9 +46,11 @@ TESTS = (
     'test_inspector_motion.js test_motion.js test_originals.py test_preferences.js test_release.py '
     'test_scene_art.py test_schedule.js test_share.js test_tray.py'
 )
-SOURCES = sorted(FILES.split() + [f'{folder}/{name}'
-                 for folder, names in [('data', DATA), ('public', PUBLIC), ('tests', TESTS)]
-                 for name in names.split()])
+SOURCES = sorted(
+    REPOSITORY_FILES.split() + [f'src/{name}' for name in FILES.split()] +
+    [f'src/{folder}/{name}' for folder, names in [('data', DATA), ('public', PUBLIC), ('tests', TESTS)]
+     for name in names.split()]
+)
 
 
 def check_git_files():
@@ -166,7 +177,8 @@ def main(argv=None):
         with zipfile.ZipFile(archive) as package:
             check_source_zip(package)
             package.extractall(stage)
-        source = stage / LABEL
+        snapshot = stage / LABEL
+        source = snapshot / 'src'
         dist = source / 'dist'
         trial_args = ['--workspace', str(ROOT)] if args.workspace else []
         for command in (['tests/check.py'], ['build_windows.py', *trial_args]):
@@ -175,9 +187,9 @@ def main(argv=None):
         subprocess.run([dist / EXE, '--self-test'], cwd=dist, env=env, check=True, timeout=180)
         check_windows(dist, source)
         with zipfile.ZipFile(archive) as package:
-            check_source_zip(package, source)
+            check_source_zip(package, snapshot)
             check_source_zip(package)
-        saved = save_outputs(dist, archive, ROOT / 'dist', workspace, prepare_github=args.prepare_github)
+        saved = save_outputs(dist, archive, APP_ROOT / 'dist', workspace, prepare_github=args.prepare_github)
     print(f'自检通过，已保存到 {saved}')
     if args.workspace:
         print('试用 EXE 的资料保存在「本地版/桌面资料/AniTrace」。日常追番请打开黄猫快捷方式。')

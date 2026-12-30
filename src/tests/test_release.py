@@ -79,10 +79,10 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn(f"'ProductVersion','{version}'", metadata)
         self.assertIn(f"filevers=({version.replace('.', ',')},0)", metadata)
         self.assertTrue((root / 'windows/使用说明.txt').read_text('utf-8').startswith(f'{name} {version}'))
-        workflow = (root / '.github/workflows/windows.yml').read_text('utf-8')
+        workflow = (root.parent / '.github/workflows/windows.yml').read_text('utf-8')
         self.assertIn(f'--title "{name} $GITHUB_REF_NAME"', workflow)
         for ext in ('exe', 'zip'):
-            self.assertIn(f'dist/{name}-*-win-x64.{ext}', workflow)
+            self.assertIn(f'src/dist/{name}-*-win-x64.{ext}', workflow)
 
     def test_optional_local_banners(self):
         sample = {'400602': {'id': '400602', 'pic': ''}}

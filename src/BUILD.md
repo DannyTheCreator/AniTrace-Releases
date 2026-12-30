@@ -1,6 +1,6 @@
 # 放課後构建与发布
 
-从仓库根目录执行下列命令。日常运行和备份见 [README.md](README.md)，协作约定见 [AGENTS.md](AGENTS.md)，第三方数据和组件见 [NOTICE.md](NOTICE.md)。
+从仓库的 `src/` 目录执行下列命令，文中相对路径均以此为起点。日常运行和备份见[使用指南](../docs/README.md)，协作约定见 [AGENTS.md](AGENTS.md)，第三方数据和组件见 [NOTICE.md](NOTICE.md)。
 
 ## 项目目录
 
@@ -13,7 +13,7 @@
 | `preload.py`、`art_preload.py` | 近十年缩略图与全库高清图的后台预加载、进度记录和重试。 |
 | `public/` | 网页、样式和脚本。`public/art/` 单独保存用户自定义的横幅。 |
 | `data/` | 随包发布的目录快照与索引。本机的 `user.db`、日历更新、缓存设置和 `cache/` 由 Git 忽略。 |
-| `tests/` | Python 与 JavaScript 测试。下面的命令均在仓库根目录运行。 |
+| `tests/` | Python 与 JavaScript 测试。下面的命令均在 `src/` 运行。 |
 | `windows/`、`build_windows.py` | Windows 图标、版本信息、使用说明与打包脚本。`build/` 存放构建中间文件，`dist/` 存放本机构建结果。 |
 | [prepare_release.py](prepare_release.py) | 按清单导出干净的源码 ZIP，从中构建、自检并整理 Windows 版。全程只写入本机。 |
 | `references/` | 可选的本机矢量稿和辅助脚本。应用、正式测试和打包均不依赖它。 |
@@ -22,7 +22,7 @@
 
 ### 本机缓存
 
-源码版以仓库根目录为起点，发布版以 `%LOCALAPPDATA%\AniTrace\` 为起点。工作区内的本地试用版以 `本地版/桌面资料/AniTrace/` 为起点，收藏、缓存和日志都保存在这里。三者独立。`app_paths.cache_dir()` 按类别选择目录。新目录存在时优先使用新目录，否则沿用已有旧目录。全新安装直接创建新目录。
+源码版以 `src/` 为起点，发布版以 `%LOCALAPPDATA%\AniTrace\` 为起点。工作区内的本地试用版以 `本地版/桌面资料/AniTrace/` 为起点，收藏、缓存和日志都保存在这里。三者独立。`app_paths.cache_dir()` 按类别选择目录。新目录存在时优先使用新目录，否则沿用已有旧目录。全新安装直接创建新目录。
 
 | 类型 | 新目录 | 兼容的旧目录 |
 | --- | --- | --- |
@@ -86,7 +86,7 @@ python -m venv .build-env
 | 使用场景 | 命令或入口 | 检查通过后保存的文件 |
 | --- | --- | --- |
 | 日常试用 | 配套工作区的「放課後 · 打包本地试用版」，调用 `prepare_release.py --workspace` | 仅更新 `本地版/项目开发/试用包/放課後-本地试用.exe`。 |
-| 独立仓库构建 | `prepare_release.py`，不带参数 | 保存下表中的四个文件到仓库的 `dist/`。 |
+| 独立仓库构建 | `prepare_release.py`，不带参数 | 保存下表中的四个文件到仓库的 `src/dist/`。 |
 | 明确要求上传新版本时 | 配套工作区的 `prepare_release.py --prepare-github` | 在 `GitHub/放課後-版本号/` 新建源码 ZIP 和 `发布附件/`。同名目录已存在时提前停止。分享直接使用已发布版本的附件。 |
 
 本地试用版须保留在工作区的原目录并使用原文件名。程序通过同级开发目录中的 `放課後开发.code-workspace` 识别试用环境。移出工作区或改名后会使用发布版资料。试用版与发布版共用单实例标识，切换前需先右键黄猫停止服务。旧试用版的收藏仍在原 Windows 账户下，可从发布版导出再导入。日常开发可用源码启动器，继续读取源码目录中的收藏。以下命令以独立仓库为例。
@@ -104,7 +104,7 @@ python -m venv .build-env
 | `放課後-1.2.0-win-x64.exe` | 可直接发给 Windows 用户。 |
 | `放課後-1.2.0-win-x64.zip` | 同一 EXE，附使用说明与第三方许可。 |
 | `SHA256SUMS.txt` | 上述两个文件的 SHA-256。发布时将这三个文件一起作为 Release 附件。 |
-| `放課後-1.2.0-源码.zip` | 本次实际用于构建的源码快照。包含 GitHub Actions 工作流和测试，无 Git 历史或运行时资料。 |
+| `放課後-1.2.0-源码.zip` | 本次实际用于构建的源码快照。保留仓库的 `src/`、`docs/`、首页和工作流，无 Git 历史或运行时资料。截图仅供文档使用，不进入 EXE 或便携 ZIP。 |
 
 新增或改名文件后，同步检查 `prepare_release.py` 中的源码与测试清单，以及 `build_windows.py` 中的前端和数据清单。构建会读取工作区中的当前文件，包括清单内尚未提交的内容。发布前请检查 Git 差异，将目标源码提交到对应版本。
 
@@ -116,7 +116,7 @@ python -m venv .build-env
 
 ### 核验 Windows 包
 
-文件名由 [app_info.py](app_info.py) 生成，例如 `放課後-1.2.0-win-x64.exe`。在仓库根目录用 PowerShell 自检并核验两个文件。
+文件名由 [app_info.py](app_info.py) 生成，例如 `放課後-1.2.0-win-x64.exe`。在 `src/` 中用 PowerShell 自检并核验两个文件。
 
 ```powershell
 $version = python -B -c "from app_info import VERSION; print(VERSION)"
@@ -134,9 +134,9 @@ foreach ($file in "$package.exe", "$package.zip") {
 
 ## GitHub Actions
 
-[工作流](.github/workflows/windows.yml) 会在拉取请求上运行测试。推送到 `main` 或手动运行工作流时，还会构建并自检 Windows 版本，生成可下载的 `放課後-windows-x64` 构建产物。
+[工作流](../.github/workflows/windows.yml) 会在拉取请求上运行测试。推送到 `main` 或手动运行工作流时，还会构建并自检 Windows 版本，生成可下载的 `放課後-windows-x64` 构建产物。
 
-准备发布时，更新 `app_info.py` 中的 `VERSION`，同步 `windows/version.txt`、`windows/使用说明.txt` 以及文档中的下载链接和版本示例。确认发布提交已推送、主分支检查通过且该版本未发布后，再创建并推送对应标签。
+准备发布时，核对仓库根目录的 [README](../README.md) 和 [使用指南](../docs/README.md)，更新 `app_info.py` 中的 `VERSION`，同步 `windows/version.txt`、`windows/使用说明.txt` 以及文档中的下载链接和版本示例。确认发布提交已推送、主分支检查通过且该版本未发布后，再创建并推送对应标签。
 
 ```powershell
 $tag = python -B -c "from app_info import VERSION; print('v' + VERSION)"
@@ -164,7 +164,7 @@ GitHub 会过滤附件名中的汉字。上传时将完整文件名用作页面�
 | `python posters.py --index` | 从 bgmd 更新封面地址索引。 |
 | `python posters.py --season 2025-07` | 预存指定季度的缩略图，仅更新本机缓存。 |
 
-运行时放送更新写入单独的缓存文件，仓库中的 `data/calendar.json` 为初始快照。源码版可选安装 `requests` 来复用预加载连接。数据更新后请重启服务并重新运行测试。
+运行时放送更新写入单独的缓存文件，源码目录中的 `data/calendar.json` 为初始快照。源码版可选安装 `requests` 来复用预加载连接。数据更新后请重启服务并重新运行测试。
 
 放送表更新前会校验星期、条目编号和日期。更新无效时继续使用现有放送表。若本机 `data/calendar_archive.json` 损坏，下次收到有效放送表时会先将原文件内容保存到同目录的 `calendar_archive.<时间戳>.bak`，再合并可读的历史条目和上次放送表。此备份仅用于放送历史恢复，个人收藏请通过「设置与备份」单独导出。
 
