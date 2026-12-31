@@ -2,7 +2,7 @@
 
 # 从源码运行
 
-只想追番可以直接[下载 Windows 版](../docs/README.md#下载与启动)。以下步骤适用于当前主分支和 [v1.3.0 源码](https://github.com/DannyTheCreator/AniTrace-Releases/tree/v1.3.0)。如果使用 v1.2.0 或更早版本的源码包，`server.py` 在仓库根目录，省略第一行即可。
+只想追番可以直接[下载 Windows 版](../docs/README.md#下载与启动)。以下步骤适用于当前主分支和 [v1.3.0 源码](https://github.com/DannyTheCreator/Houkago/tree/v1.3.0)。如果使用 v1.2.0 或更早版本的源码包，`server.py` 在仓库根目录，省略第一行即可。
 
 ```sh
 cd src

@@ -148,7 +148,7 @@ if ($LASTEXITCODE -eq 0) { git push origin "refs/tags/$tag" }
 
 推送版本标签会重新测试和构建。标签须与 EXE 产品版本一致。工作流只给创建草稿的任务授予写入权限。普通开发仓库需检查 Releases 中的草稿和三个附件，补充更新说明后手动发布。
 
-[放課後公开发布仓库](https://github.com/DannyTheCreator/AniTrace-Releases) 只接收已核对的版本快照。这里的工作流会执行测试和构建，跳过自动创建草稿。发布时一并上传同一次构建的 EXE、ZIP 和 `SHA256SUMS.txt`，避免混用不同构建的校验值。
+[放課後公开发布仓库](https://github.com/DannyTheCreator/Houkago) 只接收已核对的版本快照。这里的工作流会执行测试和构建，跳过自动创建草稿。发布时一并上传同一次构建的 EXE、ZIP 和 `SHA256SUMS.txt`，避免混用不同构建的校验值。
 
 GitHub 会过滤附件名中的汉字。上传时将完整文件名用作页面显示标签，将下载文件名设为 `v1.3.0-win-x64.exe` 和 `v1.3.0-win-x64.zip`，随版本更新。保留 EXE 和 ZIP 的原始内容，只替换发布用 `SHA256SUMS.txt` 每行末尾的文件名。核对远端摘要与本地原件一致后，再用公开下载链接复查。
 

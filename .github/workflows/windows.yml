@@ -77,7 +77,7 @@ jobs:
   draft:
     needs: windows
     # The public mirror uses the already verified EXE, ZIP and checksum file.
-    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository != 'DannyTheCreator/AniTrace-Releases'
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository != 'DannyTheCreator/Houkago'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

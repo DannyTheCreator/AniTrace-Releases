@@ -10,10 +10,10 @@
 
 | 下载 | 打开方式 |
 | --- | --- |
-| **[Windows 版 EXE](https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.3.0/v1.3.0-win-x64.exe)** | [核对文件](#校验下载文件)后，双击 `v1.3.0-win-x64.exe`。 |
-| [便携 ZIP](https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.3.0/v1.3.0-win-x64.zip) | 右键选择「全部解压」，双击 `放課後-1.3.0-win-x64.exe`。附使用说明和第三方许可。 |
+| **[Windows 版 EXE](https://github.com/DannyTheCreator/Houkago/releases/download/v1.3.0/v1.3.0-win-x64.exe)** | [核对文件](#校验下载文件)后，双击 `v1.3.0-win-x64.exe`。 |
+| [便携 ZIP](https://github.com/DannyTheCreator/Houkago/releases/download/v1.3.0/v1.3.0-win-x64.zip) | 右键选择「全部解压」，双击 `放課後-1.3.0-win-x64.exe`。附使用说明和第三方许可。 |
 
-GitHub 的绿色「Code」按钮和发布页里的「Source code」提供[源码](../src/README.md)。想直接使用，请选上面的 EXE 或 ZIP。其他版本见[发布记录](https://github.com/DannyTheCreator/AniTrace-Releases/releases)。
+GitHub 的绿色「Code」按钮和发布页里的「Source code」提供[源码](../src/README.md)。想直接使用，请选上面的 EXE 或 ZIP。其他版本见[发布记录](https://github.com/DannyTheCreator/Houkago/releases)。
 
 - **打开**　启动器优先打开 Chrome 普通标签页，Chrome 不可用时会尝试默认浏览器。服务只在这台电脑运行，不会设置开机自启。
 - **回来**　关闭标签页后，服务仍会运行。双击任务栏通知区域里的黄猫，或再次运行 EXE。找不到黄猫时，展开任务栏的隐藏图标。
@@ -21,7 +21,7 @@ GitHub 的绿色「Code」按钮和发布页里的「Source code」提供[源码
 
 ### 校验下载文件
 
-在下载目录打开 PowerShell，根据下载的文件运行其中一条命令。将结果中的 `Hash` 与 [SHA256SUMS.txt](https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.3.0/SHA256SUMS.txt) 里同名文件的值逐字对照，字母大小写不影响结果。如果不同，请勿运行，回到 [1.3.0 发布页](https://github.com/DannyTheCreator/AniTrace-Releases/releases/tag/v1.3.0)重新下载。
+在下载目录打开 PowerShell，根据下载的文件运行其中一条命令。将结果中的 `Hash` 与 [SHA256SUMS.txt](https://github.com/DannyTheCreator/Houkago/releases/download/v1.3.0/SHA256SUMS.txt) 里同名文件的值逐字对照，字母大小写不影响结果。如果不同，请勿运行，回到 [1.3.0 发布页](https://github.com/DannyTheCreator/Houkago/releases/tag/v1.3.0)重新下载。
 
 ```powershell
 Get-FileHash -LiteralPath '.\v1.3.0-win-x64.exe' -Algorithm SHA256
