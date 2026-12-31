@@ -58,6 +58,8 @@ class DistributionTests(unittest.TestCase):
         self.assertIn('src/tests/test_distribution.py', names)
         self.assertIn('README.md', names)
         self.assertIn('docs/README.md', names)
+        self.assertIn('docs/assets/tags.jpg', names)
+        self.assertIn('src/data/detail_tags.json', names)
         self.assertIn('src/server.py', names)
         self.assertIn('.github/workflows/windows.yml', names)
         self.assertIn('src/windows/放課後.ico', names)

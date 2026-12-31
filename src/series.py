@@ -3,7 +3,7 @@ import json,os,re,time,threading
 from concurrent.futures import Future
 import bangumi
 from app_paths import cache_dir
-from detail_archive import FILENAME, Index, STAFF
+from detail_archive import FILENAME, Index, STAFF, animation_studio
 
 CACHE=cache_dir('series')
 ARCHIVE=Index(bangumi.ROOT/'data'/FILENAME)
@@ -12,9 +12,19 @@ WEEK=86400*7
 inflight={}
 request_lock=threading.Lock()
 
+def person_studio(people):
+    return animation_studio((p.get('role'),p['name']) for p in people)
+
 def decode(part,obj):
     if part=='subject':
-        info={f.get('key'):f.get('value') for f in obj.get('infobox') or [] if isinstance(f.get('value'),str)}
+        info,studios={},[]
+        for field in obj.get('infobox') or []:
+            key,value=field.get('key'),field.get('value')
+            if key=='动画制作':
+                values=value if isinstance(value,list) else [value]
+                studios.extend((key,x.get('v') if isinstance(x,dict) else x) for x in values)
+            elif isinstance(value,str):info[key]=value
+        if studios:info['动画制作']=animation_studio(studios)
         return dict(**bangumi.basic(obj),officialSite=info.get('官方网站','').strip(),
                     staff=[[k,info[k]] for k in STAFF if info.get(k)],
                     tags=[t['name'] for t in obj.get('tags') or [] if t.get('name')][:8])
@@ -31,11 +41,11 @@ def valid(key,part,data):
     if part=='subject':
         if not isinstance(data,dict) or str(data.get('id'))!=key:return False
         score=data.get('score',0)
-        return (any(data.get(k) for k in ('score','summary','cn','original','officialSite','staff','pic','eps'))
+        return (any(data.get(k) for k in ('score','summary','cn','original','officialSite','staff','pic','eps','animationStudio'))
                 and type(score) in (float,int) and 0<=score<=10
                 and all(type(data.get(k,0)) is int and data.get(k,0)>=0 for k in ('votes','eps'))
                 and data.get('eps',0)<=99999 and type(data.get('epsConfirmed',False)) is bool
-                and all(isinstance(data.get(k,''),str) for k in ('summary','cn','original','pic','officialSite'))
+                and all(isinstance(data.get(k,''),str) for k in ('summary','cn','original','pic','officialSite','animationStudio'))
                 and isinstance(data.get('staff',[]),list)
                 and all(isinstance(pair,list) and len(pair)==2 and all(isinstance(s,str) for s in pair)
                         for pair in data.get('staff',[]))
@@ -47,12 +57,22 @@ def valid(key,part,data):
 
 def cached(path,key,part):
     try:
-        stamp=path.stat().st_mtime
-        data=json.loads(path.read_bytes())
+        with path.open('rb') as stream:
+            stamp=os.fstat(stream.fileno()).st_mtime
+            raw=stream.read()
+        data=json.loads(raw)
         if valid(key,part,data):return data,stamp
     except (OSError,ValueError,RecursionError):
         pass
     return None,0
+
+def catalog_summary(info):
+    fields = ('id', 'cn', 'original', 'eps', 'epsConfirmed', 'score', 'votes', 'pic', 'summary', 'tags')
+    summary = {k:info[k] for k in fields if k in info}
+    studio = animation_studio(info.get('staff', []))
+    if studio:
+        summary['animationStudio'] = studio
+    return summary
 
 def catalog_subjects(catalog):
     """Reuse validated list fields without opening thousands of unchanged files."""
@@ -63,16 +83,16 @@ def catalog_subjects(catalog):
             saved = {}
     except (OSError, ValueError, RecursionError):
         saved = {}
-    fields = ('id', 'cn', 'original', 'eps', 'epsConfirmed', 'score', 'votes', 'pic', 'summary')
     current = {}
-    for root, suffix in ((bangumi.INFO, '.json'), (CACHE, '-subject.json')):
+    for root, suffixes in ((bangumi.INFO, ('.json',)), (CACHE, ('-subject.json', '-persons.json'))):
         try:
             entries = os.scandir(root)
         except OSError:
             continue
         with entries:
             for entry in entries:
-                if not entry.name.endswith(suffix):
+                suffix = next((s for s in suffixes if entry.name.endswith(s)), None)
+                if not suffix:
                     continue
                 key = entry.name.removesuffix(suffix)
                 if key not in catalog:
@@ -85,15 +105,23 @@ def catalog_subjects(catalog):
                     continue
                 # Windows supplies these fields with the directory listing.
                 token = [meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]
+                people = suffix == '-persons.json'
+                if suffix == '-subject.json':
+                    # Keep existing rows marked as including tags. Rebuild older
+                    # rows that skipped them when genres and a studio were known.
+                    token.append(True)
                 row = saved.get(entry.name)
                 if not (isinstance(row, list) and len(row) == 2 and row[0] == token
-                        and valid(key, 'subject', row[1])):
-                    info, _ = cached(root / entry.name, key, 'subject')
-                    if not info:
+                        and (isinstance(row[1], str) if people else valid(key, 'subject', row[1]))):
+                    info, _ = cached(root / entry.name, key, 'persons' if people else 'subject')
+                    if info is None:
                         continue
-                    row = [token, {k:info[k] for k in fields if k in info}]
+                    row = [token, person_studio(info) if people else catalog_summary(info)]
                 current[entry.name] = row
-                yield key, meta.st_mtime, row[1]
+                if people:
+                    if row[1]:yield key, meta.st_mtime, dict(personStudio=row[1])
+                else:
+                    yield key, meta.st_mtime, row[1]
     if current != saved:
         save(index, current)
 
@@ -109,22 +137,25 @@ def needs_episode_check(subject,known_eps):
     return bool(known_eps and subject and subject.get('eps') and subject['eps']!=known_eps
                 and 'epsConfirmed' not in subject)
 
-def local(key,*,known_eps=None):
+def local(key,*,known_eps=None,only=None):
     """Read each tab independently, preferring even expired good files to the snapshot."""
-    if not re.fullmatch(r'[0-9]+',key):raise ValueError()
-    archive=ARCHIVE.get(key)
+    if not re.fullmatch(r'[0-9]+',key) or only is not None and only not in PARTS:raise ValueError()
+    archive=None
     parts={}
     fresh=[]
     archived=[]
     for part in PARTS:
+        if only is not None and part!=only:continue
         saved,stamp=cached(CACHE/f'{key}-{part}.json',key,part)
         if saved is not None:
             parts[part]=saved
             if time.time()-stamp<WEEK and not (part=='subject' and needs_episode_check(saved,known_eps)):
                 fresh.append(part)
-        elif archive.get(part) and valid(key,part,archive[part]):
-            parts[part]=archive[part]
-            archived.append(part)
+        else:
+            if archive is None:archive=ARCHIVE.get(key)
+            if archive.get(part) and valid(key,part,archive[part]):
+                parts[part]=archive[part]
+                archived.append(part)
         if part=='subject':
             # The old basic cache lacks staff. It must not suppress a full refresh.
             basic,updated=cached(bangumi.INFO/f'{key}.json',key,part)
@@ -177,6 +208,6 @@ def get(k,part,*,need_site=False,fresh_only=False,known_eps=None):
         if need_site and isinstance(exc,ValueError):raise OSError('Invalid Bangumi response') from exc
         if fresh_only or need_site:raise
         if saved is not None:return saved
-        fallback=local(k)['parts'].get(part)
+        fallback=local(k,only=part)['parts'].get(part)
         if fallback is not None:return fallback
         raise

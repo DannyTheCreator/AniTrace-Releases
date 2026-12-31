@@ -12,6 +12,17 @@ const shareSeason=a=>a.year+'-'+(a.q<0?'all':a.q);
 const sharePeriod=s=>s.slice(0,4)+(s.endsWith('-all')?' 全年':' 年'+seasons[s.slice(-1)]);
 const shareYear=r=>r.date?.slice(0,4)||(r.updated?String(new Date(r.updated).getFullYear()):'');
 
+// The library's generic share button may be the first one a new viewer tries.
+// Pick a non-empty period once, leaving explicit template and atlas choices alone.
+function libraryShareDefaults(kind,saved,period){
+  const watching=saved.filter(r=>r.status==='watch');
+  if(!watching.length)return {kind,season:period};
+  if(kind==='watched'&&!saved.some(r=>r.status==='done'))kind='season';
+  const current=watching.find(r=>shareSeason(r)===period);
+  const pick=current||watching.reduce((a,b)=>b.updated>a.updated?b:a);
+  return {kind,season:shareSeason(pick)};
+}
+
 // Keep private notes out of every template except the explicitly selected review.
 function sharePlan(kind,saved,choice,period){
   const recent=(a,b)=>b.updated-a.updated;
@@ -228,6 +239,11 @@ function openShare(kind='season',id=''){
   const period=page==='atlas'?shareSeason({year,q}):shareSeason({year:currentYear,q:currentQ});
   const saved=all.filter(a=>records[a.id]).map(({id,title,year,q,type,eps,cachedOriginal})=>({id,title,year,q,type,eps,cachedOriginal,...records[id]}));
   const choices=id?{review:id,rating:id}:{};
+  if(page==='library'&&!id){
+    const initial=libraryShareDefaults(kind,saved,period);
+    kind=initial.kind;
+    choices.season=initial.season;
+  }
   const dialog=document.createElement('dialog');
   dialog.id='shareDialog';
   document.body.append(dialog);

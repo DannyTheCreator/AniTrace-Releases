@@ -31,7 +31,13 @@ function weight(a){
   return (a.yuc?40:0)+(a.mikan?35:0)+(a.mid?6:0)+(a.initialScore||0)*4+
     Math.log(1+(a.initialVotes||0))*6+Math.min(a.related.length,8)+Math.min(a.tags.length,4)+(a.type==='TV'?3:0);
 }
-function ranked(a,b){return weight(b)-weight(a)||a.rank-b.rank||b.date.localeCompare(a.date)||a.id.localeCompare(b.id)}
+// Keep list order stable while individual cards fetch live scores.
+function indexRanking(a){
+  a.initialScore=a.score;
+  a.initialVotes=a.votes;
+  a.initialWeight=weight(a);
+}
+function ranked(a,b){return b.initialWeight-a.initialWeight||a.rank-b.rank||b.date.localeCompare(a.date)||a.id.localeCompare(b.id)}
 function period(){
   return `<div class="seasonSelect">${btn('period','',icon('calendar-days',17)+seasonTitle()+icon('chevron-down',15),'periodButton')}
   <div class="periodMenu" hidden><div class="decade">${Array.from({length:10},(_,i)=>currentYear-i).map(y=>btn('pickYear',y,y+icon('chevron-right',14),y===year?'current':'')).join('')}</div><div class="quarters"></div></div></div>`;
@@ -46,7 +52,7 @@ function fillQuarters(y){
 function changePeriod(y,n){
   if(undo)delete undo.origin;
   if(inspector)discardInspector();
-  year=y;q=n;limit=30;hero=0;chosen.clear();prefs();refreshView('period');window.scrollTo(0,0);syncURL();
+  year=y;q=n;hero=0;resetResults();prefs();refreshView('period');window.scrollTo(0,0);syncURL();
 }
 function filterToggle(){
   return `<div class="seg">${choiceButton('curate',0,'精选',!full)}${choiceButton('curate',1,'全部收录',full)}</div>`;
@@ -67,18 +73,27 @@ try{
 }catch{}
 // Leave room for results above the mobile keyboard until the user chooses a layout.
 const foldFilters=()=>foldPreference??!!query.trim();
+// The years and the most used topics share columns. Every other topic remains searchable.
+const quickTopics='搞笑 恋爱 奇幻 战斗 校园 日常 百合 治愈 异世界 科幻 热血 悬疑 青春 音乐 冒险 后宫 运动 推理 机战'.split(' ');
+function browseSlots(){
+  if(!window.matchMedia?.('(min-width:761px) and (pointer:fine)').matches)return 0;
+  const width=window.innerWidth;
+  return width>=1600?19:width>=1400?16:width>=1220?14:width>=1000?12:8;
+}
 function browseHeading(){
   const filtersFolded=foldFilters();
+  const slots=browseSlots();
+  const paired=slots>=12&&detailTagGroups.has('原作来源')&&detailTagGroups.has('受众');
   function choice(action,value,text,active){
     return `<button type="button" data-do="${action}" data-v="${esc(value)}" aria-pressed="${active}">${esc(text)}</button>`;
   }
-  function row(label,action,items,selected,extra=''){
-    return `<div class="facet" role="group" aria-label="${label}"><b>${label}</b><div>
+  function row(label,action,items,selected,extra='',side=''){
+    return `<div class="facet${paired&&side?' '+side:''}" role="group" aria-label="${label}"><b>${label}</b><div>
       ${choice(action,'','全部',!selected.length)}
-      ${items.map(t=>choice(action,t,states[t]||(t==='none'?'未标记':t),selected.includes(t))).join('')}${extra}
+      ${items.map(t=>choice(action,t,action==='state'?states[t]||'未标记':t,selected.includes(t))).join('')}${extra}
     </div></div>`;
   }
-  const recent=years.slice(0,8).map(String);
+  const recent=years.slice(0,slots||8).map(String);
   const older=browseYear&&!recent.includes(browseYear);
   const yearPicker=`<label class="picker ${older?'picked':''}">${older?browseYear+' 年':'更多年份'}${icon('chevron-down',14)}
     <select id="browseYear" aria-label="选择年份"><option value="">全部年份</option>${years.map(y=>`<option value="${y}" ${browseYear===String(y)?'selected':''}>${y} 年</option>`).join('')}</select></label>`;
@@ -88,23 +103,44 @@ function browseHeading(){
     ...selectedTags.map(t=>['tag',t,t]),['state','',states[status]||(status==='none'?'未标记':'')]
   ].filter(([, ,label])=>label);
   const chips=applied.map(([action,value,label])=>btn(action,value,esc(label)+icon('x',13),'applied','取消筛选「'+label+'」')).join('');
+  const moreTags=detailTagNames.size?`<button type="button" class="moreTags" data-do="detailTags" aria-haspopup="dialog"
+    title="浏览 ${detailTagNames.size} 个标签">详细标签${icon('chevron-down',14)}</button>`:'';
+  const quick=slots&&detailTagNames.size?[...new Set([...quickTopics,...tagNames])]
+    .filter(t=>detailTagNames.has(t)||tagNames.includes(t)).slice(0,slots):tagNames;
+  const topics=selectedTags.filter(t=>!slots||!tagFacets.has(t));
+  const extraTags=topics.filter(t=>!quick.includes(t)).map(t=>choice('tag',t,t,true)).join('');
+  function category(label,group,action,side,max){
+    const items=detailTagGroups.get(group);
+    if(!slots||!items)return '';
+    const picked=selectedTags.filter(t=>tagFacets.get(t)===action);
+    // Keep a less common selection visible when a window gets narrower.
+    const shown=items.slice(0,max);
+    for(const tag of picked)if(!shown.includes(tag))shown[shown.length-1]=tag;
+    return row(label,action,shown,picked,'',side);
+  }
+  const stateRow=row('状态','state',['none',...Object.keys(states)],[status].filter(Boolean),'','facetRight');
+  const grid=slots?` style="--tracks:${slots+2};--split:${Math.floor((slots+2)/2)+1}"`:'';
   return `<div class="pageTop browseTop"><h2>全部番剧</h2>
     ${query.trim()&&!chips?btn('clearSearch','',icon('x',15)+'清空搜索','plain'):btn('resetBrowse','',icon('rotate-ccw',15)+'重置筛选','plain')}
     <button type="button" class="facetSwitch" data-do="foldFilters" aria-controls="browseFilters" aria-expanded="${!filtersFolded}">
       ${icon('sliders-horizontal',15)}<span>${filtersFolded?'展开':'收起'}筛选</span>${icon('chevron-down',14)}</button></div>
     ${chips?`<div class="appliedFilters" ${filtersFolded?'':'hidden'}>${chips}</div>`:''}
-    <section id="browseFilters" class="facets" aria-label="筛选番剧" ${filtersFolded?'hidden':''}>
+    <section id="browseFilters" class="facets" aria-label="筛选番剧" data-slots="${slots}"${grid} ${filtersFolded?'hidden':''}>
       ${browseStudio?'<div class="facet"><b>制作</b><div>'+btn('clearStudio','',esc(browseStudio)+icon('x',14),'studioFilter','取消制作公司筛选')+'</div></div>':''}
-      ${row('类型','format',formats,[type].filter(Boolean))}
+      ${row('类型','format',formats,[type].filter(Boolean),'','facetLeft')}
+      ${paired?stateRow:''}
+      ${category('来源','原作来源','sourceTag','facetLeft',slots===12?5:6)}
+      ${category('受众','受众','audienceTag','facetRight',5)}
       ${row('年份','year',recent,[browseYear].filter(Boolean),yearPicker)}
-      ${row('标签','tag',tagNames,selectedTags)}
-      ${row('状态','state',['none',...Object.keys(states)],[status].filter(Boolean))}
+      ${row('标签','tag',quick,topics,moreTags+(extraTags?'<span class="extraTags">'+extraTags+'</span>':''))}
+      ${paired?'':stateRow}
     </section>
     <div class="bar browseResults"><div aria-live="polite">${query.trim()?`<span>“${esc(query.trim())}”</span> · `:''}共 <strong>${visible.length.toLocaleString()}</strong> 部
       <small>${filterHint()}</small></div>${toolbar()}</div>`;
 }
 function filterHint(){
-  return selectedTags.length>1?'同时包含所选标签':foldFilters()?'':'标签可多选';
+  const topics=browseSlots()?selectedTags.filter(t=>!tagFacets.has(t)):selectedTags;
+  return topics.length>1?'同时包含所选标签':foldFilters()?'':'标签可多选';
 }
 function toggleBrowseFilters(button){
   hidePreview();
@@ -123,50 +159,371 @@ function toggleBrowseFilters(button){
 }
 let expandedCards=false;
 try{expandedCards=localStorage.getItem('cardView')==='wide'}catch{}
-function studioName(a){
-  return detailParts.get(a.id)?.subject?.staff?.find(([key])=>key==='动画制作')?.[1]||a.studio;
+// Alternate credits found in the catalogue and Bangumi. Match whole names only.
+const studioAliases=new Map();
+for(const [key,...names] of [
+  ['kyotoanimation','京都アニメーション','京都动画','京阿尼','京アニ','kyoani'],
+  ['toeianimation','東映アニメーション','東映動画','东映动画','东映'],['sunrise','サンライズ','日本サンライズ'],
+  ['dogakobo','動画工房','动画工房'],['bones','ボンズ','骨头社'],['madhouse','マッドハウス'],
+  ['studiodeen','スタジオディーン'],['pierrot','studiopierrot','スタジオぴえろ','studioぴえろ','ぴえろ'],
+  ['studiogokumi','studio五組','studio五组'],['brainsbase',"brain'sbase",'ブレインズ・ベース'],
+  ['shineianimation','shin-eianimation','shin-ei','シンエイ動画'],['tmsentertainment','トムス・エンタテインメント','tms'],
+  ['ashiproductions','葦プロダクション','苇production','productionreed','プロダクション リード'],['nipponanimation','日本アニメーション'],
+  ['tatsunokoproduction','タツノコプロ'],['ajiado','ajia-do','亜細亜堂'],['beetrain','beetrainproductions'],
+  ['8bit','8-bit','8bitcorp','エイトビット'],['lidenfilms','ライデンフィルム'],['a-1pictures','a1pictures'],
+  ['lerche','ラルケ'],['actas','アクタス'],['bridge','ブリッジ'],['ufotable','ユーフォーテーブル','飞碟社'],
+  ['aic','animeinternational'],['bnpictures','bandainamcopictures'],['studiopalette','studioぱれっと'],
+  ['studiomassket','スタジオマスケット'],['akatsukimediastudio','アカツキメディアスタジオ'],['studioelle','スタジオエル'],
+  ['dle','ディー・エル・イー'],['olm','オー・エル・エム'],['3xcube','3×cube'],['studiohibari','スタジオ雲雀','Studio云雀'],
+  ['smde','小学館ミュージック&デジタルエンタテイメント','shogakukan music & digital entertainment','shougakukan music & digital entertainment'],
+  ['satelight','サテライト'],['passione','パッショーネ'],['studiocolorido','スタジオコロリド'],['nomad','ノーマッド'],
+  ['tezukaproductions','手塚プロダクション'],['fanworks','ファンワークス'],['studiocomet','スタジオコメット'],
+  ['magicbus','マジックバス'],['sanzigen','サンジゲン'],['studiopuyukai','スタジオぷYUKAI'],['tnk','ティー・エヌ・ケー'],
+  ['grouptac','グループ・タック'],['mushiproduction','虫プロダクション','虫Production'],['asahiproduction','旭プロダクション'],
+  ['gallop','ぎゃろっぷ','スタジオぎゃろっぷ','StudioGallop'],['zero-g','ゼロジー'],['polygonpictures','ポリゴン・ピクチュアズ'],
+  ['sciencesaru','サイエンスSARU'],['studioghibli','スタジオジブリ','吉卜力'],['studiokai','スタジオKAI'],
+  ['arvoanimation','アルボアニメーション'],['signalmd','シグナル・エムディ'],['lay-duce','レイ・デュース'],
+  ['w-toonstudio','ダブトゥーンスタジオ'],['halfilmmaker','ハルフィルムメーカー'],['shirogumi','白組']
+])for(const name of names)studioAliases.set(normalizeStudio(name),key);
+const studioCache=new Map(),knownStudios=new Set();
+function normalizeStudio(value){
+  return value.normalize('NFKC').trim().toLowerCase()
+    .replace(/^(?:株式会社|有限会社|アニメーション制作\s*:\s*)/,'')
+    .replace(/\s*[(\[〔].*$/,'').replace(/[,\s]+(?:co\.?[\s,]*)?(?:ltd|inc|k\.?k)\.?$/,'')
+    .replace(/^olm\s+(?:division\s*\d+|team\s+[a-z]+)$/,'olm')
+    .replace(/[.\s・]/g,'').replace(/[’‘`]/g,"'").replaceAll('ō','o').replaceAll('é','e');
 }
-// The catalogue keeps legal suffixes, spelling variants and co-productions in
-// one field. Keep the source credit intact and compare whole names, not substrings.
-const studioCache=new Map();
 function studioKey(value){
-  return value.normalize('NFKC').toLowerCase().replace(/[,\s]+(?:co\.?[\s,]+)?(?:ltd|inc|k\.?k)\.?$/i,'').replace(/[.\s]/g,'');
+  const key=normalizeStudio(value);
+  return studioAliases.get(key)||key;
 }
-function studios(a){
-  const source=a.studio||studioName(a)||'';
+function studioParts(source=''){
   if(!studioCache.has(source)){
     const parts=new Map();
-    for(const raw of source.split(/\s+\/\s+|、/)){
+    // Don't split company names like 3×Cube or notes such as (Death / Rebirth).
+    const names=source.replace(/\bn\/a\b/gi,'').split(/(?:[、/／→]|(?<!3)×|\s[xX+＋]\s)(?![^()（）]*[)）])/);
+    for(const raw of names){
       const name=raw.trim(),key=studioKey(name);
-      if(key&&!parts.has(key))parts.set(key,name);
+      if(/[\p{L}\d]/u.test(key)&&key!=='无表记'&&!parts.has(key))parts.set(key,name);
     }
     studioCache.set(source,parts);
   }
   return studioCache.get(source);
 }
-function studioLinks(a){
-  const items=studios(a);
-  const label=studioName(a);
-  if(!items.size)return esc(label||'待定');
-  return [...items.values()].map(name=>{
-    const text=items.size===1&&label!==a.studio?label:name;
-    return `<a class="studioLink" href="/browse?studio=${encodeURIComponent(name)}" data-do="browseStudio" data-v="${esc(name)}" title="查看 ${esc(name)} 制作的动画">${esc(text)}</a>`;
-  }).join(' / ');
+function creditParts(source){
+  // The middle dot and ampersand can also belong to a single name (A・C・G・T,
+  // DONGWOO A&E). Split them only between independently credited studios.
+  if(!/[・&＆+＋]/.test(source))return studioParts(source);
+  const parts=new Map();
+  for(const [key,name] of studioParts(source)){
+    const names=name.split(/[・＆＋]|[&+](?![A-Z]\b)/).map(s=>s.trim());
+    if(names.length>1&&names.every(n=>knownStudios.has(studioKey(n)))){
+      for(const n of names)parts.set(studioKey(n),n);
+    }else parts.set(key,name);
+  }
+  return parts;
+}
+function animationCredit(a){
+  const info=detailParts.get(a.id);
+  return info?.subject?.staff?.filter(([role])=>role==='动画制作').map(([,name])=>name).join(' / ')||
+    info?.persons?.filter(p=>p.role==='动画制作').map(p=>p.name).join(' / ')||a.animationStudio||'';
+}
+function indexStudios(a){
+  for(const source of [a.studio,animationCredit(a)]){
+    for(const key of studioParts(source).keys())if(key.length>1&&/\p{L}/u.test(key))knownStudios.add(key);
+  }
+}
+function subjectTags(a){
+  const tags=detailParts.get(a.id)?.subject?.tags;
+  return tags?.length?tags:a.subjectTags||[];
+}
+// Keep the discovery index separate from the genres used for ranking and card layout.
+const detailTagGroups=new Map(),detailTagNames=new Set(),tagFacets=new Map(),tagAliases=new Map();
+const canonicalTag=t=>tagAliases.get(t)||t;
+function indexDetailTags(groups){
+  if(!recordMap(groups))return;
+  for(const [label,entries] of Object.entries(groups)){
+    if(label.startsWith('_')||!recordMap(entries))continue;
+    const names=[];
+    const facet=label==='原作来源'?'sourceTag':label==='受众'?'audienceTag':'';
+    for(const [tag,ids] of Object.entries(entries)){
+      if(!Array.isArray(ids)||!tag.trim()||detailTagNames.has(tag))continue;
+      names.push(tag);
+      detailTagNames.add(tag);
+      if(facet)tagFacets.set(tag,facet);
+      for(const id of ids)if(Object.hasOwn(index,id))(index[id].detailTags??=[]).push(tag);
+    }
+    if(names.length)detailTagGroups.set(label,names);
+  }
+  if(recordMap(groups._aliases))for(const [alias,tag] of Object.entries(groups._aliases)){
+    if(detailTagNames.has(tag)&&!detailTagNames.has(alias))tagAliases.set(alias,tag);
+  }
+  if(recordMap(groups._bangumi))for(const [id,tags] of Object.entries(groups._bangumi)){
+    if(Object.hasOwn(index,id)&&Array.isArray(tags))index[id].bangumiTags=tags.filter(t=>detailTagNames.has(t));
+  }
+}
+function changeTags(tags,value,action=tagFacets.get(value)||'tag'){
+  if(value&&tags.includes(value))return tags.filter(t=>t!==value);
+  if(value&&action==='tag')return [...tags,value];
+  const position=tags.findIndex(t=>tagFacets.get(t)===action);
+  const remaining=tags.filter(t=>(tagFacets.get(t)||'tag')!==action);
+  if(value)remaining.splice(position<0?remaining.length:position,0,value);
+  return remaining;
+}
+const liveTagCache=new WeakMap();
+function liveTags(a){
+  const tags=subjectTags(a);
+  if(!tags.length||!detailTagNames.size)return tags;
+  const cached=liveTagCache.get(a);
+  if(cached?.source===tags&&cached.length===tags.length&&cached.index===a.detailTags)return cached.names;
+  // An explicit source or audience wins over conflicting user tags. A more
+  // specific light novel tag is compatible with the broader novel category.
+  const names=tags.map(canonicalTag).filter(t=>{
+    const facet=tagFacets.get(t);
+    return !facet||!a.detailTags||a.detailTags.includes(t)||
+      t==='轻小说改'&&a.detailTags.includes('小说改')||!a.detailTags.some(n=>tagFacets.get(n)===facet);
+  });
+  if(names.includes('轻小说改')&&!names.includes('小说改'))names.push('小说改');
+  liveTagCache.set(a,{source:tags,length:tags.length,index:a.detailTags,names});
+  return names;
+}
+function hasTag(a,tag){
+  return a.tags.includes(tag)||!!a.detailTags?.includes(tag)||liveTags(a).includes(tag);
+}
+function browseTags(tags=[]){
+  const requested=[...new Set(tags.map(canonicalTag))].filter(t=>t.trim());
+  // Keep the common genre row compact. Extra tags can come from cached or
+  // just-loaded details and should survive a direct link or a reload.
+  if(requested.every(t=>tagNames.includes(t)||detailTagNames.has(t)))return requested;
+  const known=new Set([...tagNames,...detailTagNames]);
+  for(const a of all)for(const t of subjectTags(a))known.add(t);
+  return requested.filter(t=>known.has(t));
+}
+// Several sources can list the same tag. Count it once per title without
+// creating a separate Set for every title in the catalog.
+function addTitleTags(tallies,tags,row,missing){
+  if(!tags)return;
+  for(const tag of tags){
+    const tally=tallies.get(tag);
+    if(tally?.last===row||missing&&tagFacets.get(tag)!==missing)continue;
+    if(tally){tally.last=row;tally.count++}
+    else if(detailTagNames.has(tag))tallies.set(tag,{last:row,count:1});
+  }
+}
+function tagCounts(tallies){
+  return new Map(Array.from(tallies,([tag,tally])=>[tag,tally.count]));
+}
+function previewTagsForSelection(pool,picked){
+  const tallies=new Map();
+  let total=0,row=0;
+  titles:for(const a of pool){
+    row++;
+    // Source and audience switch in place. Other topics are always intersections.
+    let missing='';
+    for(const tag of picked){
+      if(hasTag(a,tag))continue;
+      const facet=tagFacets.get(tag);
+      if(!facet||missing&&missing!==facet)continue titles;
+      missing=facet;
+    }
+    if(!missing)total++;
+    addTitleTags(tallies,a.detailTags,row,missing);
+    addTitleTags(tallies,liveTags(a),row,missing);
+    addTitleTags(tallies,a.tags,row,missing);
+  }
+  return {total,counts:tagCounts(tallies)};
+}
+// Rank by the number of distinct titles marked on Bangumi. Only the match
+// counts change while picking, so the choices stay in place under the pointer.
+function popularTags(pool){
+  const tallies=new Map();
+  let row=0;
+  for(const a of pool)addTitleTags(tallies,a.bangumiTags,row++);
+  const counts=tallies.size?tagCounts(tallies):previewTagsForSelection(pool,[]).counts;
+  return [...detailTagNames].filter(tag=>counts.has(tag)).sort((a,b)=>counts.get(b)-counts.get(a)).slice(0,20);
+}
+const tagTerm=text=>text.normalize('NFKC').trim().toLowerCase();
+function searchTags(term){
+  const matches=new Set();
+  for(const [alias,tag] of tagAliases)if(tagTerm(alias).includes(term))matches.add(tag);
+  for(const [group,tags] of detailTagGroups){
+    const groupMatch=tagTerm(group).includes(term);
+    for(const tag of tags)if(groupMatch||tagTerm(tag).includes(term))matches.add(tag);
+  }
+  return [...matches];
+}
+function openTagPicker(){
+  hidePreview();
+  const pool=filteredTitles([]),popular=popularTags(pool);
+  let picked=[...selectedTags],mode='popular';
+  const current=[...detailTagGroups].find(([,tags])=>tags.includes(picked.at(-1)));
+  let group=current?.[0]||(detailTagGroups.has('基础题材')?'基础题材':detailTagGroups.keys().next().value);
+  const groups=[...detailTagGroups.keys()].map(name=>
+    `<button type="button" data-group="${esc(name)}">${esc(name)}</button>`).join('');
+  popup('详细标签',`<div class="tagChooser">
+    <div class="tagBar">
+      <div class="tabs" role="group" aria-label="标签浏览方式">
+        <button type="button" data-mode="popular" title="按本地番剧的 Bangumi 标签出现频次排列">热门标签</button>
+        <button type="button" data-mode="category">分类标签</button>
+      </div>
+      <small class="tagCount" aria-live="polite"></small>
+    </div>
+    <div class="tagPane">
+      <div class="tagCategories" role="group" aria-label="选择分类" hidden>${groups}</div>
+      <div class="tagOptions" role="group"></div>
+      <div class="tagEmpty" hidden></div>
+    </div>
+    <div class="tagFooter">
+      <div class="tagSelection"></div><button type="button" class="plain clearTags">清空标签</button>
+      <button type="button" class="primary applyTags" aria-live="polite"></button>
+    </div></div>`,'tagDialog',modal,`<label class="tagSearch">${icon('search',16)}
+      <input type="search" id="tagQuery" aria-label="搜索标签、别名或分类" placeholder="搜索全部 ${detailTagNames.size} 个标签" autocomplete="off" autofocus></label>`);
+  const body=$('.tagChooser'),search=$('#tagQuery'),apply=body.querySelector('.applyTags');
+  const pane=body.querySelector('.tagPane'),options=body.querySelector('.tagOptions');
+  const categories=body.querySelector('.tagCategories'),empty=body.querySelector('.tagEmpty');
+  let preview=previewTagsForSelection(pool,picked);
+  function paintCounts(){
+    for(const button of options.querySelectorAll('button')){
+      const tag=button.dataset.pick,count=preview.counts.get(tag)||0,active=picked.includes(tag);
+      button.setAttribute('aria-pressed',String(active));
+      button.disabled=!active&&!count;
+      button.querySelector('small').textContent=count.toLocaleString();
+      button.title=active?'取消「'+tag+'」':count?'匹配 '+count.toLocaleString()+' 部':'当前条件下没有匹配的番剧';
+    }
+  }
+  function showOptions(){
+    const term=tagTerm(search.value);
+    const view=term?'search':mode;
+    const tags=term?searchTags(term):mode==='popular'?popular:detailTagGroups.get(group)||[];
+    for(const button of body.querySelectorAll('[data-mode]')){
+      const active=button.dataset.mode===view;
+      button.classList.toggle('active',active);
+      button.setAttribute('aria-pressed',String(active));
+    }
+    categories.hidden=view!=='category';
+    for(const button of categories.children)button.setAttribute('aria-pressed',String(button.dataset.group===group));
+    body.querySelector('.tagCount').textContent=(term?'找到 '+tags.length+' 个标签 · ':'')+'数字表示匹配的番剧数';
+    pane.dataset.view=view;
+    options.setAttribute('aria-label',term?'搜索结果':view==='popular'?'热门标签':group);
+    options.innerHTML=tags.map(t=>`<button type="button" data-pick="${esc(t)}">${esc(t)}<small></small></button>`).join('');
+    empty.hidden=tags.length>0;
+    empty.textContent=term?'没有找到这个标签，试试其他名称或分类':'当前筛选条件下暂无热门标签';
+    pane.scrollTop=0;
+    paintCounts();
+  }
+  function paintSelection(){
+    body.querySelector('.tagSelection').innerHTML=picked.length?picked.map(t=>
+      `<button type="button" class="applied" data-pick="${esc(t)}" aria-label="取消标签「${esc(t)}」">${esc(t)}${icon('x',13)}</button>`
+    ).join(''):'来源和受众各选一项，其他标签可多选';
+    body.querySelector('.clearTags').hidden=!picked.length;
+    const total=preview.total;
+    apply.disabled=!total&&picked.length>0;
+    apply.textContent=total?'查看 '+total.toLocaleString()+' 部':apply.disabled?'没有匹配的番剧':'应用筛选';
+  }
+  search.oninput=showOptions;
+  search.onkeydown=e=>{
+    if(e.isComposing||e.keyCode===229)return;
+    if(e.key==='Escape'){
+      e.preventDefault();
+      modal.close();
+    }else if(e.key==='Enter'){
+      e.preventDefault();
+      const matches=[...options.querySelectorAll('button')],term=tagTerm(search.value);
+      const alias=[...tagAliases].find(([name])=>tagTerm(name)===term);
+      const exact=alias?tagTerm(alias[1]):term;
+      // Never substitute a partial match for a disabled exact match.
+      const button=matches.find(b=>tagTerm(b.dataset.pick)===exact);
+      if(button)return button.click();
+      const enabled=matches.filter(b=>!b.disabled);
+      if(term&&enabled.length===1)enabled[0].click();
+    }
+  };
+  body.onclick=e=>{
+    const button=e.target.closest('button');
+    if(!button||button.disabled)return;
+    if(button===apply){
+      modal.close();
+      selectedTags=picked;resetResults();
+      return refreshView('tag');
+    }
+    if(button.dataset.mode||button.dataset.group){
+      const move=window.uiMotion?.track(body.querySelector('.tabs'));
+      const changed=button.dataset.group&&button.dataset.group!==group;
+      if(button.dataset.mode)mode=button.dataset.mode;
+      if(button.dataset.group)group=button.dataset.group;
+      search.value='';
+      showOptions();
+      move?.(pane);
+      if(changed)window.uiMotion?.enter(options);
+      return;
+    }
+    if(button.dataset.pick)picked=changeTags(picked,button.dataset.pick);
+    else if(button.classList.contains('clearTags'))picked=[];
+    else return;
+    preview=previewTagsForSelection(pool,picked);
+    paintCounts();
+    paintSelection();
+    if(!button.isConnected||button.hidden)search.focus();
+  };
+  showOptions();
+  paintSelection();
+}
+function studios(a){
+  const catalog=studioParts(a.studio),credit=creditParts(animationCredit(a));
+  if(credit.size){
+    // A supplemental credit can name just one partner of a joint production.
+    if(catalog.size>credit.size&&[...credit.keys()].every(k=>catalog.has(k)))return new Map([...catalog,...credit]);
+    return credit;
+  }
+  if(catalog.size)return catalog;
+  // Only use a tag as a last resort. A genre, person or the single-character
+  // tag 萌 is not evidence for an animation credit.
+  const matches=new Map();
+  for(const tag of [...a.tags,...subjectTags(a)]){
+    const key=studioKey(tag);
+    if(knownStudios.has(key))matches.set(key,tag);
+  }
+  return matches;
+}
+function studioName(a){
+  return [...studios(a).values()].join(' / ');
+}
+function browseLink(field,value,newTab){
+  const label=esc(value),studio=field==='studio';
+  const action=newTab?'target="_blank" rel="noopener"':`data-do="${studio?'browseStudio':'browseTag'}" data-v="${label}"`;
+  const title=studio?'查看 '+label+' 制作的动画':'查看标签「'+label+'」';
+  return `<a class="${field}Link" href="/browse?${field}=${encodeURIComponent(value)}" ${action} title="${title}">${label}</a>`;
+}
+function tagLink(tag,newTab=false){return browseLink('tag',tag,newTab)}
+function studioLink(name,newTab=false){return browseLink('studio',name,newTab)}
+function studioLinks(a,newTab=false){
+  return Array.from(studios(a).values(),name=>studioLink(name,newTab)).join(' / ');
 }
 function displayTags(a){
-  if(a.tags.length)return a.tags;
-  const studio=studioName(a);
-  const tags=detailParts.get(a.id)?.subject?.tags||[];
-  // The date, format and studio are already shown separately.
-  return tags.filter(tag=>tag!==a.type&&!/^\d{4}(?:年(?:\d{1,2}月)?)?$/.test(tag)&&!studio?.includes(tag));
+  // Recommendations depend on the original genre names, even for a title
+  // with only cached labels. Exclude contradictory source/audience links.
+  const tags=a.tags.length?a.tags:subjectTags(a);
+  const items=studios(a);
+  return [...new Set(tags)].filter(tag=>{
+    if(!tag.trim()||tag===a.type||/^\d{4}(?:年(?:\d{1,2}月)?)?$/.test(tag))return false;
+    const name=canonicalTag(tag);
+    if(tagFacets.has(name)&&!hasTag(a,name))return false;
+    const key=studioKey(tag);
+    return !items.has(key)&&!knownStudios.has(key);
+  });
+}
+function titleTags(a){
+  const tags=displayTags(a);
+  if(!browseSlots())return tags;
+  return [...new Set([...(a.bangumiTags||[]),...tags.map(canonicalTag)])];
 }
 function cardFacts(a){
   const description=descriptions[a.id]||a.summary||a.jp;
-  const studio=studioName(a);
+  const studio=bulk?esc(studioName(a)):studioLinks(a);
   return `<div class="cardFacts"><div class="factLine"><span>${releaseStatus(a)}</span><span>${seasonName(a)}</span></div>
-    ${studio?'<div class="studio">'+esc(studio)+'</div>':''}
+    ${studio?'<div class="studio">'+studio+'</div>':''}
     <p>${esc(description)}</p>
-    <div class="tags">${displayTags(a).slice(0,4).map(t=>'<span>'+esc(t)+'</span>').join('')}</div></div>`;
+    <div class="tags">${titleTags(a).slice(0,4).map(t=>bulk?'<span>'+esc(t)+'</span>':tagLink(t)).join('')}</div></div>`;
 }
 function resultGroups(items){
   if(page!=='movies')return [['',items]];
@@ -360,15 +717,23 @@ function previewStill(a,poster){
   const crop=key&&a.keyArt.crop?keyCropStyle(a.keyArt.crop):'';
   return `<span class="peekFrame" aria-hidden="true" style="${crop}"><img class="peekStill" src="${esc(src)}" style="object-position:${focus}" alt="" decoding="async" fetchpriority="low"></span>`;
 }
+function previewStudio(a){
+  const links=studioLinks(a);
+  return links?'<div class="peekStudio"><span>制作</span><div>'+links+'</div></div>':'';
+}
+function previewTags(a){
+  const tags=titleTags(a).slice(0,4);
+  return tags.length?'<div class="peekTags">'+tags.map(t=>tagLink(t)).join(' · ')+'</div>':'';
+}
 function previewBody(a,poster){
-  const studio=studioName(a),tags=displayTags(a).slice(0,4),mine=records[a.id]?.score;
+  const mine=records[a.id]?.score;
   const rating=sourceRating(a);
   const status=[releaseStatus(a),a.type==='剧场版'?'':ep(a)].filter(Boolean);
   return `${previewStill(a,poster)}<div class="peekHead"><span>${seasonName(a)}</span><span>${esc(a.type)}</span>${mine?previewRating(0,mine):''}</div>
     <h3><a href="${detailURL(a)}" data-do="open" data-v="${a.id}">${esc(a.title)}</a></h3>
     <div class="peekStatus">${status.join(' · ')}</div>
-    ${tags.length?'<div class="peekTags">'+tags.map(esc).join(' · ')+'</div>':''}
-    ${studio?'<div class="peekStudio"><span>制作</span><div>'+studioLinks(a)+'</div></div>':''}
+    ${previewTags(a)}
+    ${previewStudio(a)}
     ${rating?'<div class="peekRating">'+rating+'</div>':''}`;
 }
 function positionPreview(){
@@ -400,7 +765,15 @@ function previewHasKeyboardFocus(){
 function refreshPreview(a){
   if(!previewEntry?.isConnected||previewEntry.dataset.v!==a.id||preview.hidden)return;
   // Keep a link under the pointer or keyboard stable as metadata arrives.
-  if(preview.dataset.id===a.id&&(preview.matches(':hover')||previewHasKeyboardFocus()))return;
+  if(preview.dataset.id===a.id&&(preview.matches(':hover')||previewHasKeyboardFocus())){
+    const tags=preview.querySelector('.peekTags')?'':previewTags(a);
+    const studio=preview.querySelector('.peekStudio')?'':previewStudio(a);
+    if(tags||studio){
+      preview.querySelector('.peekContent').insertAdjacentHTML('beforeend',tags+studio);
+      positionPreview();
+    }
+    return;
+  }
   preview.dataset.id=a.id;
   const poster=previewEntry.querySelector('.poster img[data-cover]');
   preview.innerHTML='<div class="peekContent">'+previewBody(a,poster)+'</div>';
@@ -468,7 +841,35 @@ document.addEventListener('keydown',e=>{
     }
   }
 });
-document.addEventListener('pointerdown',e=>{if(!preview.contains(e.target))hidePreview()});
+// Replacing an anchor between pointerdown and pointerup cancels the native
+// click, including Ctrl+click. Let the click finish before repainting metadata.
+let linkUpdates=null;
+function finishLinkPress(){
+  const updates=linkUpdates;
+  linkUpdates=null;
+  if(updates?.length)setTimeout(()=>updates.forEach(updateMetadataLinks),0);
+}
+document.addEventListener('pointerdown',e=>{
+  if(!preview.contains(e.target))hidePreview();
+  if(!e.isPrimary)return;
+  finishLinkPress();
+  if(e.target.closest('.tagLink,.studioLink,.moreTitleTags'))linkUpdates=[];
+});
+for(const event of ['pointerup','pointercancel'])window.addEventListener(event,e=>{
+  if(e.isPrimary)finishLinkPress();
+},true);
+window.addEventListener('blur',finishLinkPress);
+function updateMetadataLinks(paint){
+  if(linkUpdates){linkUpdates.push(paint);return}
+  const link=document.activeElement;
+  if(!link?.matches?.('.tagLink,.studioLink'))return paint();
+  // A company may be linked from both the title and the credits. Restore
+  // keyboard focus to the same occurrence if it survived the refresh.
+  const matches=()=>[...document.links].filter(a=>a.href===link.href);
+  const position=matches().indexOf(link);
+  paint();
+  if(!link.isConnected)matches()[position]?.focus({preventScroll:true});
+}
 // Focusing an offscreen entry scrolls the page or its shelf before the preview opens.
 function movePreview(){
   if(previewEntry?.isConnected&&(previewEntry.matches(':focus-visible')||previewHasKeyboardFocus())){
@@ -575,10 +976,15 @@ function detailNotice(a){
   const message=waiting?'Bangumi 请求受限，稍后重试':busy?'正在更新 Bangumi 资料…':source;
   return `<div class="detailNotice" role="status"><span>${message}</span>${waiting||busy?'':btn('retryDetails',a.id,'重试','plain','重试未更新的 Bangumi 资料')}</div>`;
 }
+function staffCredits(info){
+  return info.subject?.staff?.length?info.subject.staff:(info.persons||[]).map(t=>[t.role,t.name]);
+}
 function detailBlock(a){
-  const info=detailParts.get(a.id)||{}, staff=info.subject?.staff||[],cast=info.characters||[];
+  const info=detailParts.get(a.id)||{},cast=info.characters||[];
   const rel=relatedWorks(a);
-  const staffRows=staff.length?staff:(info.persons||[]).map(t=>[t.role,t.name]);
+  const staffRows=staffCredits(info);
+  const studio=section==='staff'&&!staffRows.some(([role])=>role==='动画制作')&&studioLinks(a);
+  const supplemental=studio?'<div><small>制作公司'+(a.studio||animationCredit(a)?'':'（标签）')+'</small><b>'+studio+'</b></div>':'';
   const sourceText=(a.summary||info.subject?.summary||'').trim().replace(/\r\n?/g,'\n');
   const [summary,original]=sourceText.split(/\n+\s*\[简介原文\]\s*\n/);
   const about=heroText[a.id]||descriptions[a.id]||shortStories[a.id]||summary;
@@ -590,11 +996,20 @@ function detailBlock(a){
   const wait=k=>info.failed?.has(k)?'资料暂未载入':info[k]===undefined&&/^\d+$/.test(a.id)?'正在读取…':'暂无对应资料';
   const roles=show('cast')?`<section><h2>角色与配音</h2>
     <div class="cast">${cast.slice(0,section==='overview'?6:40).map(c=>`<div>${c.photo?.startsWith('https://lain.bgm.tv/')?'<img src="'+esc(c.photo)+'" loading="lazy" referrerpolicy="no-referrer" alt="">':icon('user-round',25)}<div><strong>${esc(c.name)}</strong><small>${esc(c.cast||c.role)}</small></div></div>`).join('')||'<p class="muted">'+wait('characters')+'</p>'}</div></section>`:'';
-  const credit=show('staff')?`<section><h2>制作人员</h2><div class="credit">${staffRows.slice(0,section==='overview'?6:40).map(([k,v])=>'<div><small>'+esc(k)+'</small><b>'+esc(v)+'</b></div>').join('')||'<p class="muted">'+wait('persons')+'</p>'}</div></section>`:'';
+  const credit=show('staff')?`<section><h2>制作人员</h2><div class="credit">${supplemental}${staffRows.slice(0,section==='overview'?6:40).map(([role,value])=>{
+    const links=role==='动画制作'&&[...creditParts(value).values()].map(name=>studioLink(name)).join(' / ');
+    return '<div><small>'+esc(role)+'</small><b>'+(links||esc(value))+'</b></div>';
+  }).join('')||'<p class="muted">'+wait('persons')+'</p>'}</div></section>`:'';
   const relation=show('related')?`<section><h2>关联作品</h2><div class="grid">${rel.slice(0,section==='overview'?6:36).map(card).join('')||'<p class="muted">'+wait('subjects')+'</p>'}</div></section>`:'';
   return detailNotice(a)+bio+roles+credit+relation;
 }
 const episodesPerPage=24;
+function restoreEpisodeRange(a,range){
+  const select=range!==undefined&&+range<a.eps&&$('#episodeRange');
+  if(!select)return;
+  select.value=range;
+  $('.episodeNumbers').innerHTML=episodeNumbers(a,+range);
+}
 function episodeNumbers(a,start){
   const seen=records[a.id]?.progress||0;
   const length=Math.min(episodesPerPage,a.eps-start);
@@ -633,10 +1048,28 @@ function progressPanel(a,title='<h3>观看记录</h3>'){
     ${shares?'<div class="recordShares">'+shares+'</div>':''}
   </section>`;
 }
-function detailView(a){
-  const r=records[a.id],staff=studioName(a),tags=displayTags(a);
+function detailTagList(a,expanded=false){
+  const labels=titleTags(a);
+  if(!browseSlots()){
+    const links=labels.slice(0,6).map(t=>tagLink(t));
+    links.splice(2,0,...[...studios(a).values()].map(name=>studioLink(name)));
+    return `<div class="tags">${links.join('')}</div>`;
+  }
+  const tags=[...new Set([...labels,...(a.detailTags||[])].map(canonicalTag))];
+  const limit=Math.min(5,Math.max(3,a.bangumiTags?.length||5));
+  const links=tags.map(t=>tagLink(t));
+  let html=links.join('');
+  if(tags.length>limit+1){
+    html=links.slice(0,limit).join('')+
+      `<div id="extraTitleTags"${expanded?'':' hidden'}>${links.slice(limit).join('')}</div>
+      <button type="button" class="moreTitleTags" data-do="toggleTitleTags" aria-expanded="${expanded}" aria-controls="extraTitleTags">
+        <b>全部 ${tags.length} 个标签</b><b>收起</b>${icon('chevron-down',14)}</button>`;
+  }
+  return `<div class="tags titleTags" role="group" aria-label="作品标签">${html}</div>`;
+}
+function detailView(a,expanded=false){
+  const r=records[a.id];
   const subtitle=[a.jp,a.roman].find(name=>name?.trim()&&name.trim()!==a.title);
-  const tagsHTML=tags.slice(0,6).map(s=>tagNames.includes(s)?btn('browseTag',s,esc(s),'','查看标签「'+s+'」'):'<span>'+esc(s)+'</span>').join('');
   return `<div class="breadcrumbs">${btn('back','',icon('chevron-left',16)+'返回','plain')}<span>/</span>${btn('heat',a.year+'-'+a.q,seasonName(a))}<span>/</span>${a.type}</div>
   <div class="titleBanner" ${artDirection(a)}>${screenArt(a,true)}
     <button type="button" class="titlePoster" data-do="artwork" data-v="${a.id}" aria-label="查看《${esc(a.title)}》封面原图">
@@ -645,7 +1078,7 @@ function detailView(a){
       <div class="eyebrow">${esc(a.type)} · ${seasonName(a)} · ${releaseStatus(a)} · ${ep(a)}</div>
       ${filmTitle(a)}${subtitle?'<p>'+esc(subtitle)+'</p>':''}
       <div class="summaryLine">${sourceRating(a)}</div>
-      <div class="tags">${tagsHTML}</div>
+      ${detailTagList(a,expanded)}
       <div class="actions">${btn(r?'mark':'follow',a.id,icon(r?'check':'plus')+(r?sname(a.id):'追番'),'primary')}
         ${btn('rate',a.id,icon('star',16)+(r?.score?r.score+' 分':'评分'),'glass')}
         ${btn('downloads',a.id,icon('download',16)+'磁力资源','glass')}</div>
@@ -654,7 +1087,8 @@ function detailView(a){
   <div class="detailBody"><div class="primaryColumn"><div class="tabs sections" role="group" aria-label="作品详情">${Object.entries({overview:'概览',cast:'角色',staff:'制作',related:'关联作品'}).map(([k,v])=>choiceButton('section',k,v,k===section)).join('')}</div>
     <div id="detailContent">${detailBlock(a)}</div></div>
     <aside>${progressPanel(a)}
-      <section class="facts"><h3>番剧信息</h3>${[['类型',a.type],['季度',seasonName(a)],['首播',a.date],['集数',a.eps||'待定'],['制作',staff||'待定']].map(([s,t])=>'<div class="line"><span>'+s+'</span><strong>'+(s==='制作'?studioLinks(a):esc(t))+'</strong></div>').join('')}
+      <section class="facts"><h3>番剧信息</h3>${[['类型',a.type],['季度',seasonName(a)],['首播',a.date],['集数',a.eps||'待定']].map(([s,t])=>'<div class="line"><span>'+s+'</span><strong>'+esc(t)+'</strong></div>').join('')}
+      <div class="line"><span>制作</span><strong>${studioLinks(a)||'待定'}</strong></div>
       ${a.coverSource?'<div class="line"><span>封面来源</span><strong>'+esc(a.coverSource)+'</strong></div>':''}
       </section>
     </aside></div>`;
@@ -677,6 +1111,7 @@ function showSection(next){
 }
 function applySubject(a,d,archived=false){
   const previousPic=a.pic;
+  indexStudios(a);
   syncNames(a,d);
   if(d.eps&&(!a.eps||!archived&&d.epsConfirmed))a.eps=d.eps;
   if(d.pic)a.pic=d.pic;
@@ -686,11 +1121,14 @@ function applySubject(a,d,archived=false){
   refreshMetadata(a,previousPic);
 }
 function repaintDetails(a,k){
+  updateMetadataLinks(()=>paintDetails(a,k));
+}
+function paintDetails(a,k){
   if(inspector?.id===a.id)refreshInspector(a,k);
   if(page==='detail'&&activeId===a.id){
     const expanded=$('.sourceBio')?.open;
     const range=$('#episodeRange')?.value;
-    if(k==='subject')render(undefined,range);
+    if(k==='subject'||k==='persons')render(undefined,range);
     else{
       $('#detailContent').innerHTML=detailBlock(a);
       hydrate();
@@ -792,6 +1230,7 @@ async function part(a,k,attempt){
     info.failed.delete(k);
     info.fresh.add(k);
     if(k==='subject')applySubject(a,value);
+    if(k==='persons'){indexStudios(a);refreshMetadata(a,a.pic)}
   }
   repaintDetails(a,k);
 }
@@ -803,7 +1242,8 @@ function coverHue(image){
   if(key&&coverHues.has(key))return coverHues.get(key);
   const canvas=document.createElement('canvas');
   canvas.width=canvas.height=24;
-  const ctx=canvas.getContext('2d');
+  // Reading GPU pixels back here can stall the first frame of a dialog or slide.
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
   ctx.drawImage(image,0,0,24,24);
   const pixels=ctx.getImageData(0,0,24,24).data;
   const bins=Array(24).fill(0);
@@ -1050,53 +1490,52 @@ function routeState(){
 function url(){
   if(page==='detail')return detailURL(index[activeId]);
   const path=paths[page];
+  const seasonal=page==='atlas'||page==='schedule';
+  const params=new URLSearchParams(seasonal?{year,q}:{});
   if(page==='browse'){
-    const params=new URLSearchParams();
     if(query.trim())params.set('q',query.trim());
     if(type)params.set('type',type);
     if(browseYear)params.set('year',browseYear);
     if(browseStudio)params.set('studio',browseStudio);
     for(const t of selectedTags)params.append('tag',t);
-    if(status)params.set('status',status);
-    if(sort!=='rank')params.set('sort',sort);
-    return params.size?path+'?'+params:path;
-  }
-  if(page==='schedule'){
-    const params=new URLSearchParams({year,q});
+  }else if(page==='schedule'){
     if(channel!==today||singleDay)params.set('day',channel);
     if(singleDay)params.set('view','day');
     if(onlyMine)params.set('mine',onlyMine==='watch'?'watch':'1');
-    if(full)params.set('full','1');
-    return path+'?'+params;
   }
-  if(page==='atlas'||page==='library'){
-    const params=new URLSearchParams(page==='atlas'?{year,q}:{});
-    if(page==='library'&&status)params.set('status',status);
-    if(sort!=='rank')params.set('sort',sort);
-    if(page==='atlas'&&full)params.set('full','1');
-    return params.size?path+'?'+params:path;
-  }
-  return path;
+  if((page==='browse'||page==='library')&&status)params.set('status',status);
+  if(['browse','library','atlas'].includes(page)&&sort!=='rank')params.set('sort',sort);
+  if(seasonal&&full)params.set('full','1');
+  const search=params.toString();
+  return search?path+'?'+search:path;
 }
 function syncURL(){history.replaceState(routeState(),'',url())}
 function navigate(next,id='',push=true,filters={}){
+  // Commit the route, URL and DOM together. If a newer click interrupts a
+  // capture, the skipped destination should never enter browser history.
+  const animate=push&&!Object.hasOwn(filters,'query')&&(page!==next||activeId!==id);
+  const draw=()=>openPage(next,id,push,filters);
+  if(window.uiMotion)window.uiMotion.page(draw,animate);
+  else draw();
+}
+function openPage(next,id,push,filters){
   if(undo)delete undo.origin;
   if(push)syncURL();
   closePopups();inspector=null;reset();query='';
   if(next==='browse'){
     query=filters.query||'';
     browseStudio=(filters.studio||'').trim().slice(0,180);
-    selectedTags=[...new Set(filters.tags||[])].filter(t=>tagNames.includes(t));
+    selectedTags=browseTags(filters.tags);
     if(years.includes(+filters.year))browseYear=filters.year;
     if(formats.includes(filters.type))type=filters.type;
     if(filters.status==='none'||Object.hasOwn(states,filters.status))status=filters.status;
-    if(Object.hasOwn(sorts,filters.sort))sort=filters.sort;
   }
   syncSearchInput();
   page=next;activeId=id;section='overview';hero=0;onlyMine=false;channel=today;singleDay=false;
   if(next==='library'&&Object.hasOwn(states,filters.status))status=filters.status;
-  if(['library','atlas'].includes(next)&&Object.hasOwn(sorts,filters.sort))sort=filters.sort;
+  if(['browse','library','atlas'].includes(next)&&Object.hasOwn(sorts,filters.sort))sort=filters.sort;
   if(next==='atlas'&&filters.full!==undefined)full=filters.full;
+  if(next==='atlas'&&filters.period){[year,q]=filters.period;prefs()}
   if(next==='schedule'&&filters.singleDay){singleDay=true;full=false}
   if(next==='schedule'&&!push){
     const params=new URLSearchParams(location.search);
@@ -1133,11 +1572,14 @@ function route(){
         return focusInspector();
       }
     }
-    inspector=state.inspector&&['stats','home'].includes(state.page)?state.inspector:null;
-    ({page,activeId,year,q,section,hero,limit,query,status,type,selectedTags,browseYear,browseStudio='',sort,full,channel,onlyMine,singleDay=false,gemsOffset=0}=state);
-    syncSearchInput();bulk=false;chosen.clear();closePopups();render(state.strips);window.scrollTo(0,state.scroll||0);
-    if(inspector)focusInspector();
-    return;
+    const restore=()=>{
+      inspector=state.inspector&&['stats','home'].includes(state.page)?state.inspector:null;
+      ({page,activeId,year,q,section,hero,limit,query,status,type,selectedTags,browseYear,browseStudio='',sort,full,channel,onlyMine,singleDay=false,gemsOffset=0}=state);
+      syncSearchInput();bulk=false;chosen.clear();closePopups();render(state.strips);window.scrollTo(0,state.scroll||0);
+      if(inspector)focusInspector();
+    };
+    if(window.uiMotion)return window.uiMotion.page(restore,state.page!==page||state.activeId!==activeId);
+    return restore();
   }
   const slug=location.pathname.split('/')[2],a=slug?.startsWith('bgm-')?index[slug.slice(4)]:byAid.get(slug);
   const params=new URLSearchParams(location.search);

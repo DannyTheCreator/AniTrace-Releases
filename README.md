@@ -5,16 +5,18 @@
 <p align="center">查新番、看放送表，记下每一集的进度。无需注册，收藏和笔记都留在自己的电脑上。</p>
 
 <p align="center">
-  <a href="https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.2.0/v1.2.0-win-x64.exe"><img src="docs/assets/download.svg" width="218" alt="下载放課後 1.2.0 的 Windows 启动器 EXE"></a>
+  <a href="https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.3.0/v1.3.0-win-x64.exe"><img src="docs/assets/download.svg" width="218" alt="下载放課後 1.3.0 的 Windows 启动器 EXE"></a>
   &nbsp;
-  <a href="https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.2.0/v1.2.0-win-x64.zip"><img src="docs/assets/portable.svg" width="146" alt="下载便携 ZIP，附使用说明和第三方许可"></a>
+  <a href="https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.3.0/v1.3.0-win-x64.zip"><img src="docs/assets/portable.svg" width="146" alt="下载便携 ZIP，附使用说明和第三方许可"></a>
 </p>
 
 <p align="center">
-  Windows 10 / 11 x64　·　<a href="https://github.com/DannyTheCreator/AniTrace-Releases/releases/tag/v1.2.0">v1.2.0 更新说明</a>　·　<a href="docs/README.md#校验下载文件">未签名 · 文件校验</a>
+  Windows 10 / 11 x64　·　<a href="https://github.com/DannyTheCreator/AniTrace-Releases/releases/tag/v1.3.0">v1.3.0 更新说明</a>　·　<a href="docs/README.md#校验下载文件">未签名 · 文件校验</a>
 </p>
 
 ![放課後首页，2026 年冬季的《异国日记》和季度精选](docs/assets/home.jpg)
+
+**想找一部校园恋爱番？** 在「全部番剧」选 TV，打开[详细标签](docs/tracking.md#详细标签)，同时勾选「校园」和「恋爱」。1.3.0 收录了 15 个分类、173 个标签，离线也能筛选。
 
 ### 第一次追番
 

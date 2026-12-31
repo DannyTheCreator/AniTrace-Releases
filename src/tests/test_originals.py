@@ -341,10 +341,12 @@ class OriginalsTest(unittest.TestCase):
 
     def test_api_only_thumbnails_are_cached_locally(self):
         self.item['pic'] = 'https://api.bgm.tv/v0/subjects/123/image?type=common'
-        with patch.object(preload, 'fetch', return_value=self.jpeg) as fetch:
+        with patch.object(preload, 'fetch', return_value=self.jpeg) as fetch, \
+                patch.object(posters, 'cached_preview', wraps=posters.cached_preview) as cached:
             for _ in range(2):
                 self.assertEqual(self.get('/thumb/123'), (200, 'image/jpeg', self.jpeg))
             fetch.assert_called_once_with(self.item['pic'], 10, 1_500_000)
+            self.assertEqual(cached.call_count, 2)
         self.assertEqual(self.thumb.read_bytes(), self.jpeg)
         self.assertFalse(self.original.exists())
         self.assertFalse(self.cover.exists())

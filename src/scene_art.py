@@ -129,7 +129,7 @@ def origin(url):
     host = parsed.hostname or ''
     if (parsed.scheme != 'https' or parsed.username is not None or parsed.port not in (None, 443)
             or not re.fullmatch(r'(?:[a-z0-9-]+\.)+[a-z]{2,}', host)
-            or len(url) > 2048 or '\\' in url or any(ord(c) < 32 for c in url)):
+            or len(url) > 2048 or re.search(r'[\\\x00-\x1f]', url)):
         raise ValueError('Invalid official URL')
     return host
 
@@ -591,7 +591,7 @@ def discover(item, previous, alternate='', *, background=False, cancelled=None):
 def read(path, *, header_only=False):
     """A single atomic .scene file keeps the source record and the original bytes together."""
     try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_IMAGE + MAX_HEADER:
+        if not cache_management.image_file(path, MAX_IMAGE + MAX_HEADER):
             return
         with path.open('rb') as file:
             meta = json.loads(file.readline(MAX_HEADER))

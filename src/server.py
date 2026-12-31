@@ -15,15 +15,17 @@ from functools import lru_cache
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from app_info import APP_ID, APP_NAME
+from app_info import APP_ID, APP_NAME, PUBLIC_ASSETS
 from app_paths import BUNDLE as ROOT, DATA as USER_DATA, HOME, DESKTOP, PROFILE_LABEL
 from urllib.error import HTTPError
 from urllib.parse import urlsplit, parse_qs
 import bangumi, releases, series, posters, preload, hero_art, scene_art
 import cache_management
-import mimetypes
 
 PUBLIC = ROOT / 'public'
+STATIC_PATHS = {'/'+name for name in PUBLIC_ASSETS.split()} | {'/licenses.txt'}
+# The bundle has fixed types. Avoid loading the Windows MIME registry on first page load.
+STATIC_TYPES = {'.html':'text/html', '.css':'text/css', '.js':'application/javascript', '.svg':'image/svg+xml'}
 ART = HOME / 'public' / 'art'
 DATA = ROOT / 'data'
 DB = USER_DATA / 'user.db'
@@ -39,9 +41,18 @@ def apply_names(item,cn,original):
     aliases = list(dict.fromkeys(n for n in names if n and n not in (title,jp)))
     item.update(title=title,jp=jp,aliases=aliases)
 
+def merge_studio(item,info):
+    studio=info.get('animationStudio') or series.animation_studio(info.get('staff',[]))
+    if studio:item['animationStudio']=studio
+    elif info.get('personStudio'):item.setdefault('animationStudio',info['personStudio'])
+    # A title with catalog genres can also match a Bangumi tag such as 漫画改.
+    if info is not item and info.get('tags'):
+        item['subjectTags']=info['tags']
+
 def merge(item,info):
     if 'id' in info and str(info['id'])!=item['id']:return
     apply_names(item,info.get('cn'),info.get('original'))
+    merge_studio(item,info)
     if info.get('eps') and (not item.get('eps') or info.get('epsConfirmed') is True):
         item['eps']=info['eps']
     for k in ['score','votes','pic','summary']:
@@ -88,6 +99,9 @@ def valid_history_item(a):
             and all(isinstance(a.get(k),str) for k in ('title','jp','type','date','pic'))
             and all(isinstance(a.get(k),list) for k in ('aliases','tags','related'))
             and all(isinstance(v,str) for k in ('aliases','tags') for v in a[k])
+            and all(isinstance(a.get(k,''),str) for k in ('studio','animationStudio'))
+            and isinstance(a.get('subjectTags',[]),list)
+            and all(isinstance(v,str) for v in a.get('subjectTags',[]))
             and type(a.get('year')) is int and type(a.get('q')) is int and 0<=a['q']<=3
             and type(a.get('eps')) is int and a['eps']>=0):
         return False
@@ -129,9 +143,12 @@ def apply_cached_subjects(catalog, calendar_stamp, days):
     airing = {str(obj['id']):obj for day in days for obj in day['items']}
     updated = {}
     for key, stamp, info in series.catalog_subjects(catalog):
-        if stamp < updated.get(key, 0):
-            continue
         item = catalog[key]
+        # A newer basic rating has no credits. Person links only supply credits
+        # and their timestamps must not suppress a subject's ratings or tags.
+        if 'personStudio' in info or stamp < updated.get(key, 0):
+            merge_studio(item, info)
+            continue
         if key in airing and stamp < calendar_stamp:
             # The calendar often has ratings but no episode count. A confirmed
             # detail can still correct an old count from the bundled catalog.
@@ -155,6 +172,8 @@ for source in posters.THUMBS.glob('*.source'):
         except (OSError,UnicodeError):pass
 for a in CAT.values():
     a.update(season_sources.get(a['id'],{}))
+    if a['id'] in series.ARCHIVE.studios:
+        merge_studio(a,dict(personStudio=series.ARCHIVE.studios[a['id']]))
     if a['id'] in preload.SOURCES and not a['pic'].startswith('https://lain.bgm.tv/'):
         a['coverSource']=preload.source_label(a['id'])
     if a['type']=='剧场版':
@@ -187,14 +206,17 @@ def refresh_calendar():
             except (OSError,ValueError,KeyError,TypeError,AttributeError,RecursionError):
                 pass
 
+def json_bytes(value):
+    """Compact UTF-8 for local responses, preserving escaped surrogates in old records."""
+    return json.dumps(value,ensure_ascii=False,separators=(',',':')).encode('utf8','backslashreplace')
+
 def calendar_response():
     # Join the background refresh here, never on the critical catalog request.
     refresh_calendar()
     with CAT_LOCK:
         items=[a.copy() for a in CAT.values() if a.get('day')]
         delay=int(min(86400,max(1,NEXT_CHECK-time.time()+1)))
-    return gzip.compress(json.dumps(dict(items=items,retryAfter=delay),ensure_ascii=False,
-                                    separators=(',',':')).encode(),2)
+    return gzip.compress(json_bytes(dict(items=items,retryAfter=delay)),2)
 
 auto_covers=preload.Preloader(CAT,refresh_calendar,settings=USER_DATA/'cache_settings.json')
 
@@ -238,11 +260,10 @@ def local_artwork(key):
     for path,field,limit in files:
         if field in result:continue
         try:
-            info = path.lstat()
+            if cache_management.image_file(path,limit):
+                result[field] = True
         except OSError:
             continue
-        if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= limit:
-            result[field] = True
     return result
 
 def cached_images(root,suffixes=('.jpg',)):
@@ -252,6 +273,10 @@ def cached_images(root,suffixes=('.jpg',)):
             if info.st_size:yield name,info
     except OSError:
         return
+
+@lru_cache(maxsize=1)
+def detail_tags_response():
+    return gzip.compress((DATA/'detail_tags.json').read_bytes(), compresslevel=3)
 
 def catalog_response():
     # Never put a remote calendar request on the critical path of a page load.
@@ -291,7 +316,7 @@ def catalog_response():
             a['cachedThumb']=key in thumbs and key not in full
         else:
             a['cachedThumb']=key in thumbs or key in full
-    return gzip.compress(json.dumps(rows,ensure_ascii=False,separators=(',',':')).encode(),2)
+    return gzip.compress(json_bytes(rows),2)
 
 @contextmanager
 def database():
@@ -370,6 +395,9 @@ def cover(key):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
+    def json_reply(self,value,**options):
+        return self.reply(json_bytes(value),**options)
+
     def image_reply(self,data):
         if not data:return self.reply(b'{}',code=404)
         mime='image/webp' if data.startswith(b'RIFF') else 'image/png' if data.startswith(b'\x89PNG') else 'image/jpeg'
@@ -382,6 +410,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','public,max-age=86400' if mime.startswith('image/') else 'no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
+        if mime=='text/html':self.send_header('X-Frame-Options','DENY')
         if retry_after:self.send_header('Retry-After',str(retry_after))
         if direct_error:self.send_header('X-DMHy-Direct-Error',direct_error)
         if compressed:self.send_header('Content-Encoding','gzip')
@@ -393,7 +422,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get('Host') != '127.0.0.1:'+str(self.server.server_port):
             return self.reply(b'{}',code=403)
-        path=urlsplit(self.path).path
+        request=urlsplit(self.path)
+        path=request.path
         if path.startswith('/api/series/'):
             parts=path.split('/')
             if (len(parts)!=5 or parts[3] not in CAT or not parts[3].isdecimal()
@@ -401,16 +431,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(b'{}',code=404)
             key,part=parts[3:]
             if part=='local':
-                return self.reply(json.dumps(series.local(key,known_eps=CAT[key].get('eps')),ensure_ascii=False).encode())
+                return self.json_reply(series.local(key,known_eps=CAT[key].get('eps')))
             try:
-                live=parse_qs(urlsplit(self.path).query).get('live')==['1']
+                live=parse_qs(request.query).get('live')==['1']
                 info=series.get(key,part,fresh_only=live,known_eps=CAT[key].get('eps'))
                 if part=='subject':
                     a=CAT[key]
                     with CAT_LOCK:
                         merge(a,info)
                         info=dict(info,title=a['title'],jp=a['jp'],aliases=a['aliases'])
-                return self.reply(json.dumps(info,ensure_ascii=False).encode())
+                elif part=='persons':
+                    with CAT_LOCK:
+                        merge_studio(CAT[key],dict(personStudio=series.person_studio(info)))
+                return self.json_reply(info)
             except (OSError,ValueError) as exc:
                 if isinstance(exc,HTTPError) and exc.code in (400,401,403,404,410):
                     return self.reply(b'{"unavailable":true}',code=exc.code)
@@ -421,43 +454,45 @@ class Handler(BaseHTTPRequestHandler):
             if key not in CAT:return self.reply(b'{}',code=404)
             a=CAT[key]
             if not a.get('day') and key.isdecimal():
-                local=parse_qs(urlsplit(self.path).query).get('local')==['1']
+                local=parse_qs(request.query).get('local')==['1']
                 info={} if local else bangumi.meta(key,known_eps=a.get('eps'))
                 if info:merge(a,info)
                 else:
                     # Keep offline values out of the mutable live catalog.
-                    fallback=series.local(key)['parts'].get('subject',{})
+                    fallback=series.local(key,only='subject')['parts'].get('subject',{})
                     a={**fallback,**{k:v for k,v in a.items() if v or k not in fallback}}
-            return self.reply(json.dumps({k:a.get(k) for k in ['title','jp','aliases','score','votes','summary','pic','eps']},ensure_ascii=False).encode())
+            metadata={k:a.get(k) for k in ['title','jp','aliases','score','votes','summary','pic','eps']}
+            metadata.update({k:a[k] for k in ('animationStudio','subjectTags') if a.get(k)})
+            return self.json_reply(metadata)
         if path.startswith('/api/releases/'):
             site=path.split('/')[-1]
-            args=parse_qs(urlsplit(self.path).query)
+            args=parse_qs(request.query)
             key=args.get('id',[''])[0]
             if key not in CAT or site not in releases.SITES:return self.reply(b'{}',code=404)
             try:
                 term=args.get('q',[''])[0].strip()
                 if len(term)>100:return self.reply(b'{"direct":"query"}',code=400)
                 rows=releases.search(site,CAT[key],term,refresh=args.get('refresh')==['1'])
-                return self.reply(json.dumps(rows,ensure_ascii=False).encode(),
-                                  direct_error=getattr(rows,'direct_error',None))
+                return self.json_reply(rows,direct_error=getattr(rows,'direct_error',None))
             except releases.SourceError as exc:
-                return self.reply(json.dumps(exc.errors).encode(),code=502)
+                return self.json_reply(exc.errors,code=502)
             except releases.FEED_ERRORS as exc:
-                return self.reply(json.dumps({'direct':releases.error_code(exc)}).encode(),code=502)
+                return self.json_reply({'direct':releases.error_code(exc)},code=502)
             except Exception as exc:
-                return self.reply(json.dumps({'direct':'internal','kind':type(exc).__name__}).encode(),code=502)
+                return self.json_reply({'direct':'internal','kind':type(exc).__name__},code=502)
         if path=='/api/catalog':return self.reply(catalog_response(),compressed=True)
+        if path=='/api/detail-tags':return self.reply(detail_tags_response(),compressed=True)
         if path=='/api/calendar':return self.reply(calendar_response(),compressed=True)
         if path=='/api/library':
-            try:return self.reply(json.dumps(library()).encode())
+            try:return self.json_reply(library())
             except (sqlite3.Error,OSError,ValueError):
                 return self.reply(b'{}',code=500)
-        if path=='/api/ping':return self.reply(json.dumps(PING,separators=(',',':')).encode())
+        if path=='/api/ping':return self.json_reply(PING)
         if path=='/api/cache':
             try:
-                usage=parse_qs(urlsplit(self.path).query).get('usage')==['1']
+                usage=parse_qs(request.query).get('usage')==['1']
                 result=cache_management.manage(auto_covers) if usage else auto_covers.snapshot()
-                return self.reply(json.dumps(result).encode())
+                return self.json_reply(result)
             except OSError:
                 return self.reply(b'{}',code=500)
         if path.startswith('/art/'):
@@ -475,7 +510,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(b'{}',code=404)
             try:
                 if key in preload.SOURCES or not key.isdigit() or CAT[key]['pic'].startswith('https://api.bgm.tv/'):
-                    data=posters.cached_preview(key) if preload.download(CAT[key]) else None
+                    data=preload.preview(CAT[key])
                 else:
                     data=posters.thumbnail(key,CAT[key]['pic'])
             except OSError:
@@ -485,13 +520,13 @@ class Handler(BaseHTTPRequestHandler):
             key=path.removeprefix('/api/artwork/')
             if key not in CAT or not re.fullmatch(r'[A-Za-z0-9-]+',key):
                 return self.reply(b'{}',code=404)
-            return self.reply(json.dumps(local_artwork(key)).encode())
+            return self.json_reply(local_artwork(key))
         if path.startswith(('/api/scene/', '/scene/')):
             lookup=path.startswith('/api/')
             key=path.removeprefix('/api/scene/' if lookup else '/scene/')
             if key not in CAT or not re.fullmatch(r'[A-Za-z0-9-]+',key):
                 return self.reply(b'{}',code=404)
-            args=parse_qs(urlsplit(self.path).query)
+            args=parse_qs(request.query)
             if not lookup:
                 return self.image_reply(scene_art.cached(key,args.get('v',[''])[0]))
             if self.headers.get('Sec-Fetch-Site','same-origin') not in ('same-origin','none'):
@@ -500,11 +535,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(b'{"paused":true}')
             info=auto_covers.hd.lookup(CAT[key])
             if info:auto_covers.hd.note_cached(key,'.scene')
-            return self.reply(json.dumps(info).encode())
+            return self.json_reply(info)
         if path.startswith('/keyart/'):
             key=path[8:]
             if key not in CAT or key not in hero_art.ART:return self.reply(b'{}',code=404)
-            args=parse_qs(urlsplit(self.path).query)
+            args=parse_qs(request.query)
             cached=args.get('cached')==['1']
             data=hero_art.get(key,cached=cached,version=args.get('v',[''])[0])
             if data and not cached:auto_covers.hd.note_cached(key,'.hero')
@@ -513,7 +548,7 @@ class Handler(BaseHTTPRequestHandler):
             key=path[10:]
             if key not in CAT or not key.isdigit():return self.reply(b'{}',code=404)
             try:
-                cached=parse_qs(urlsplit(self.path).query).get('cached')==['1']
+                cached=parse_qs(request.query).get('cached')==['1']
                 data=posters.cached_original(key) if cached else posters.cover(key,CAT[key]['pic'],original=True)
             except (OSError,ValueError): data=None
             if data and not cached:auto_covers.hd.note_cached(key,'.jpg',data)
@@ -523,28 +558,35 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError,ValueError,TimeoutError): data=None
             return self.image_reply(data)
         if path in ['/','/season','/schedule','/browse','/movies','/library','/stats'] or re.fullmatch(r'/anime/[a-zA-Z0-9-]+/?',path): path='/index.html'
-        if path in ['/index.html','/app.js','/downloads.js','/icons.js','/style.css','/extra.css',
-                    '/motion.js','/motion.css',
-                    '/preferences.js','/preferences.css','/schedule.css','/share.js','/share.css',
-                    '/discovery.js','/discovery.css','/crops.js','/showcase.js','/showcase.css','/logo.svg','/lucide-LICENSE','/licenses.txt']:
+        if path in STATIC_PATHS:
             file=PUBLIC/path[1:]
             if file.is_file():
-                mime={'.js':'application/javascript','.svg':'image/svg+xml'}.get(file.suffix,mimetypes.guess_type(file)[0] or 'text/plain')
                 content=file.read_bytes()
                 if path=='/index.html' and DESKTOP:
                     content=content.replace(b'<html ', f'<html data-desktop="{PROFILE_LABEL}" '.encode(), 1)
-                return self.reply(content,mime)
+                return self.reply(content,STATIC_TYPES.get(file.suffix,'text/plain'))
         self.reply(b'{}',code=404)
 
     def do_POST(self):
         host='127.0.0.1:'+str(self.server.server_port)
-        if self.path not in ('/api/library','/api/library/import','/api/cache') or self.headers.get('Host')!=host or self.headers.get('Origin','http://'+host)!='http://'+host or self.headers.get('Content-Type')!='application/json':
+        download=self.path=='/api/download'
+        origin=self.headers.get('Origin')
+        if (self.path not in ('/api/library','/api/library/import','/api/cache','/api/download')
+                or self.headers.get('Host')!=host or self.headers.get('Content-Type')!='application/json'
+                or (download or origin is not None) and origin!='http://'+host
+                or download and self.headers.get('Sec-Fetch-Site','same-origin')!='same-origin'):
             return self.reply(b'{}',code=403)
         try:
             cache=self.path=='/api/cache'
-            n=num(int(self.headers['Content-Length']),1024 if cache else 32_000_000)
+            n=num(int(self.headers['Content-Length']),1024 if cache else 32768 if download else 32_000_000)
             body=json.loads(self.rfile.read(n))
             if not isinstance(body,dict):raise ValueError
+            if download:
+                from desktop import open_download_client
+                if body.keys()!={'client','magnet'} or body['client'] not in ('thunder','qbittorrent'):raise ValueError
+                try:open_download_client(body['client'],body['magnet'])
+                except FileNotFoundError:return self.reply(b'{"missing":true}',code=404)
+                return self.reply(b'{"opened":true}')
             if cache:saved=cache_management.manage(auto_covers,body)
             elif self.path=='/api/library/import':saved=update(body,add_only=True)
             elif 'changes' in body:
@@ -552,12 +594,12 @@ class Handler(BaseHTTPRequestHandler):
                 saved=update(body['changes'],expected=body['expected'],restoring=body.get('restore') is True)
             else:saved=update(body)  # Older clients sent a plain map of records.
         except LibraryConflict as conflict:
-            return self.reply(json.dumps(conflict.args[0]).encode(),code=409)
+            return self.json_reply(conflict.args[0],code=409)
         except (ValueError,TypeError,KeyError):
             return self.reply(b'{}',code=400)
         except (OSError,sqlite3.Error):
             return self.reply(b'{}',code=500)
-        self.reply(json.dumps(saved).encode())
+        self.json_reply(saved)
 
 class LocalServer(ThreadingHTTPServer):
     request_queue_size=32

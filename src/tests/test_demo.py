@@ -1,7 +1,9 @@
 import json, gzip, tempfile, unittest
+import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import server, releases, posters, bangumi
 import series
 import preload
@@ -10,6 +12,12 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 class DemoTest(unittest.TestCase):
+    def test_local_json_preserves_unicode_and_legacy_escapes(self):
+        record={'note':'看完了！\n"好看" 🎬 \ud800'}
+        data=server.json_bytes(record)
+        self.assertIn('看完了'.encode(),data)
+        self.assertEqual(json.loads(data),record)
+
     def test_bangumi_title_index(self):
         subjects = [
             dict(type=2,id=1,name=' Original ',name_cn=' 中文名 '),
@@ -197,6 +205,26 @@ class DemoTest(unittest.TestCase):
             self.assertEqual([a['id'] for a in runner.inventory()],[str(year)])
             self.assertEqual(runner.status['cached'],9)
 
+    def test_thumbnail_http_client_is_optional_and_reused_per_worker(self):
+        self.addCleanup(preload.session_class.cache_clear)
+        preload.session_class.cache_clear()
+        url='https://studio.example/thumb.jpg'
+        with patch.dict(sys.modules,{'requests':None}), patch.object(bangumi,'read_url',return_value=b'old') as read:
+            self.assertEqual(preload.fetch(url,3,10),b'old')
+            read.assert_called_once_with(url,timeout=3,limit=10)
+        preload.session_class.cache_clear()
+        client=MagicMock()
+        response=client.Session.return_value.get.return_value.__enter__.return_value
+        response.status_code=200
+        response.raw.read.return_value=b'image'
+        with patch.dict(sys.modules,{'requests':client}), patch.object(preload,'sessions',threading.local()):
+            for _ in range(2):
+                self.assertEqual(preload.fetch(url,3,10),b'image')
+            client.Session.assert_called_once()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                self.assertEqual(pool.submit(preload.fetch,url,3,10).result(),b'image')
+            self.assertEqual(client.Session.call_count,2)
+
     def test_missing_cover_fallback(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(posters,'THUMBS',Path(folder)), \
              patch.object(bangumi,'COVERS',Path(folder)/'full'), patch.object(preload,'fetch') as call:
@@ -259,6 +287,7 @@ class DemoTest(unittest.TestCase):
             self.assertEqual(row['title'],'测试 A&B')
             self.assertEqual(row['date'],'2026-12-15')
             self.assertEqual(row['magnet'].split('&')[0],'magnet:?xt=urn:btih:'+h)
+            self.assertNotIn('torrent',row)
         self.assertIn('&tr=',d['magnet'])
         self.assertEqual((d['size'],m['size']),('','1 MiB'))
 
@@ -352,10 +381,43 @@ class DemoTest(unittest.TestCase):
             row,=releases.search('mikan',{'title':'Sample'})
             read.assert_called_once()
         self.assertIn(h,row['magnet'])
+        self.assertEqual(row['torrent'],f'https://mikanani.me/Download/20261215/{h}.torrent')
         self.assertEqual(row['size'],'1.00 GiB')
         for site in ('mikan','dmhy','nyaa'):
             for invalid in (b'<html/>', b'<!DOCTYPE rss><rss><channel/></rss>'):
                 with self.assertRaises(ValueError):
                     list(releases.parse(site,invalid))
+
+    def test_mikan_torrent_must_match_episode(self):
+        h='ab'*20
+        link=f'https://mikanani.me/Download/{h}.torrent'
+        for url in (link+'?token=discard',link.replace(h,'c'*40),link.replace('https:','http:'),
+                    link.replace('.me/','.me.evil.example/'),link.replace('/Download/','/redirect/')):
+            feed=f"""<rss><channel><item><title>Sample</title>
+              <link>https://mikanani.me/Home/Episode/{h.upper()}</link>
+              <enclosure url="{url}"/></item></channel></rss>"""
+            with self.subTest(url=url), patch.object(releases,'read_url',return_value=feed.encode()):
+                row,=releases.fetch_rows('mikan','https://example.org')
+                self.assertIn(h,row['magnet'])
+                self.assertEqual(row.get('torrent'),link if url.startswith(link+'?') else None)
+
+    def test_nyaa_torrent_merges_only_valid_downloads(self):
+        h='a'*40
+        link='https://nyaa.si/download/123.torrent'
+        def item(url):
+            return f"""<item><title>Sample</title><infoHash>{h}</infoHash>
+              <guid>https://nyaa.si/view/123</guid><link>{url}</link></item>"""
+        def fetch(*urls):
+            feed='<rss><channel>'+''.join(item(url) for url in urls)+'</channel></rss>'
+            with patch.object(releases,'read_url',return_value=feed.encode()):
+                row,=releases.fetch_rows('nyaa','https://example.org')
+                return row
+        magnet='magnet:?xt=urn:btih:'+h
+        self.assertEqual(fetch(magnet,link)['torrent'],link)
+        self.assertEqual(fetch(link,magnet)['torrent'],link)
+        for url in (magnet,link.replace('123','456'),link.replace('https:','http:'),
+                    link.replace('nyaa.si','nyaa.si@evil.example'),link+'/extra',link+'?next=bad'):
+            with self.subTest(url=url):
+                self.assertNotIn('torrent',fetch(url))
 
 if __name__=='__main__':unittest.main()

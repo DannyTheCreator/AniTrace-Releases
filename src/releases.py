@@ -79,14 +79,24 @@ def release_date(value):
     except (TypeError,ValueError,OverflowError):
         return ''
 
-def mikan_hash(item,enclosure):
-    # Both the episode URL and the torrent filename carry the BTIH.
-    for url,pattern in (
-        (item.findtext('link',''),r'/Home/Episode/([0-9a-f]{40})/?'),
-        (enclosure.get('url',''),r'/Download/(?:[0-9]{8}/)?([0-9a-f]{40})\.torrent'),
-    ):
-        match=re.fullmatch(r'https?://mikanani\.me'+pattern+r'(?:[?#].*)?',url.strip(),re.I)
-        if match:return match[1]
+def mikan_links(item,enclosure):
+    # Both URLs carry the BTIH. A conflicting enclosure must not override the episode.
+    episode=re.fullmatch(r'https?://mikanani\.me/Home/Episode/([0-9a-f]{40})/?(?:[?#].*)?',
+                         item.findtext('link','').strip(),re.I|re.ASCII)
+    torrent=re.fullmatch(r'(https?://mikanani\.me/Download/(?:[0-9]{8}/)?([0-9a-f]{40})\.torrent)(?:[?#].*)?',
+                         enclosure.get('url','').strip(),re.I|re.ASCII)
+    info_hash=episode[1] if episode else ''
+    if torrent:
+        info_hash=info_hash or torrent[2]
+        if torrent[1].startswith('https://') and torrent[2].lower()==info_hash.lower():
+            return info_hash,torrent[1]
+    return info_hash,''
+
+def nyaa_torrent(item):
+    link=item.findtext('link','').strip()
+    torrent=re.fullmatch(r'https://nyaa\.si/download/([0-9]+)\.torrent',link)
+    guid=item.findtext('guid','').strip()
+    if torrent and (not guid or guid=='https://nyaa.si/view/'+torrent[1]):return link
     return ''
 
 def parse(site,body,provider=None):
@@ -102,7 +112,7 @@ def parse(site,body,provider=None):
             date=it.get('date') or it.get('createdAt') or ''
             size=it.get('size')
             yield (it['title'].strip(),it.get('magnet'),format_size(size) if isinstance(size,(str,int)) else '',
-                   release_date(date),group if isinstance(group,str) else '',it.get('provider'))
+                   release_date(date),group if isinstance(group,str) else '',it.get('provider'),'')
         return
     if site not in SITES or b'<!DOCTYPE' in body.upper():raise ValueError()
     root=xml.fromstring(body)
@@ -112,8 +122,9 @@ def parse(site,body,provider=None):
         if not title:continue
         enclosure=it.find('enclosure')
         attrs=enclosure.attrib if enclosure is not None else {}
+        torrent=''
         if site=='mikan':
-            info_hash=mikan_hash(it,attrs)
+            info_hash,torrent=mikan_links(it,attrs)
             if not info_hash:continue
             uri='magnet:?'+urlencode({'xt':'urn:btih:'+info_hash,'dn':title})
             size=format_size(attrs.get('length') or it.findtext('{*}torrent/{*}contentLength'))
@@ -123,10 +134,11 @@ def parse(site,body,provider=None):
                 uri=attrs.get('url','')
                 size=format_size(attrs.get('length'))
             else:
+                torrent=nyaa_torrent(it)
                 uri='magnet:?'+urlencode({'xt':'urn:btih:'+it.findtext('{*}infoHash',''),'dn':title,'tr':'http://nyaa.tracker.wf:7777/announce'})
                 size=it.findtext('{*}size','')
             date=release_date(it.findtext('pubDate'))
-        yield title,uri,size,date,'',site
+        yield title,uri,size,date,'',site,torrent
 
 def fetch_rows(site,url,provider=None):
     limit=9000000
@@ -137,19 +149,20 @@ def fetch_rows(site,url,provider=None):
             if site!='dmhy' or error_code(exc)!='dns':raise
             body=dmhy.retry_dns(url,limit)
     releases={}
-    for title,uri,size,date,group,origin in parse(site,body,provider):
+    for title,uri,size,date,group,origin,torrent in parse(site,body,provider):
         magnet=clean_magnet(uri)
         if not magnet: continue
         key=magnet.split('&')[0]
         row=dict(title=title[:480],magnet=magnet,group=group,size=size,date=date)
+        if torrent:row['torrent']=torrent
         if site=='garden' and origin=='dmhy':row['provider']='dmhy'
         if key in releases:
             # Keep DMHY's own title and metadata when another index lists the same hash.
             previous=releases[key]
             if previous.get('provider')=='dmhy' or not row.get('provider'):
                 row,previous=previous,row
-            for field in ('size','date','group'):
-                if not row[field]:row[field]=previous[field]
+            for field in ('size','date','group','torrent'):
+                if not row.get(field) and previous.get(field):row[field]=previous[field]
             if '&tr=' not in row['magnet'] and '&tr=' in previous['magnet']:
                 row['magnet']=previous['magnet']
         releases[key]=row

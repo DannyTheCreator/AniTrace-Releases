@@ -8,7 +8,8 @@ const script=fs.readFileSync(path.join(__dirname,'..','public','showcase.js'),'u
 
 function example({scrollHeight=3000,reduced=false}={}){
   const app=vm.createContext({
-    window:{addEventListener(){}},document:{addEventListener(){},documentElement:{scrollHeight}},
+    window:{addEventListener(){},uiMotion:{expansion:opening=>reduced?undefined:{duration:opening?280:210,fill:'both'}}},
+    document:{addEventListener(){},documentElement:{scrollHeight}},
     IntersectionObserver:class{},ResizeObserver:class{},matchMedia:()=>({matches:reduced}),scrollY:600,innerHeight:800
   });
   vm.runInContext(script,app);

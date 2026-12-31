@@ -10,7 +10,7 @@ from app_info import APP_ID, APP_NAME
 from windows_tray import stop_tray, tray
 
 
-def open_existing(port):
+def open_existing(port, *, open_home=False):
     """Fast path only. A miss still goes through source_server's bind and identity check."""
     import json
     from http.client import HTTPConnection, HTTPException
@@ -25,7 +25,8 @@ def open_existing(port):
         return False
     finally:
         client.close()
-    webbrowser.open(f'http://127.0.0.1:{port}/')
+    if open_home:
+        webbrowser.open(f'http://127.0.0.1:{port}/')
     return True
 
 
@@ -34,7 +35,8 @@ def serve(show_tray, *, open_home=False):
     import server
     http = server.source_server()
     if http is None:
-        webbrowser.open(f'http://127.0.0.1:{server.PORT}/')
+        if open_home:
+            webbrowser.open(f'http://127.0.0.1:{server.PORT}/')
         return
 
     with http:
@@ -61,8 +63,9 @@ if __name__ == '__main__':
         from app_paths import DATA
         logging.basicConfig(handlers=[logging.FileHandler(DATA/f'{APP_NAME}托盘.log',
                                                           encoding='utf8', delay=True)])
-        if not open_existing(int(os.environ.get('ANITRACE_PORT', '8756'))):
-            serve(tray, open_home='--open' in sys.argv)
+        open_home = '--open' in sys.argv
+        if not open_existing(int(os.environ.get('ANITRACE_PORT', '8756')), open_home=open_home):
+            serve(tray, open_home=open_home)
     except Exception as exc:
         logging.exception('Tray startup')
         detail = ('后台运行需要 pywin32，可先双击「启动放課後.cmd」在前台使用。'

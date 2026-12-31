@@ -16,11 +16,18 @@ ROLES = {1: '主角', 2: '配角', 3: '客串'}
 FILENAME = 'bangumi_details.jsonl'
 
 
+def animation_studio(credits):
+    """Keep animation companies separate from the production committee (制作)."""
+    return ' / '.join(dict.fromkeys(name.strip() for role, name in credits
+                                     if role == '动画制作' and isinstance(name, str) and name.strip()))
+
+
 class Index:
-    """Keep only byte offsets in memory. Never send the entire archive to the browser."""
+    """Keep byte offsets and animation credits for the catalog, not entire details."""
     def __init__(self, path):
         self.path = path
         self.offsets = {}
+        self.studios = {}
         self.date = ''
         try:
             with path.open('rb') as stream:
@@ -28,7 +35,11 @@ class Index:
                 offset = stream.tell()
                 for line in stream:
                     try:
-                        self.offsets[json.loads(line)['id']] = offset
+                        row = json.loads(line)
+                        self.offsets[row['id']] = offset
+                        studio = animation_studio(row.get('staff', [])) or animation_studio(row.get('persons', []))
+                        if studio:
+                            self.studios[row['id']] = studio
                     except (ValueError, KeyError, TypeError):
                         pass
                     offset += len(line)

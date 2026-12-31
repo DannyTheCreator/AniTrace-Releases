@@ -7,16 +7,13 @@ import subprocess
 import sys
 import zipfile
 
-from app_info import APP_NAME, WINDOWS_PACKAGE as NAME
+from app_info import APP_NAME, WINDOWS_PACKAGE as NAME, PUBLIC_ASSETS as PUBLIC
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / 'build'
 ICON = ROOT / 'windows' / f'{APP_NAME}.ico'
-DATA = ('catalog.json bangumi_titles.json bangumi_details.jsonl calendar.json cover_sources.json extra.json '
+DATA = ('catalog.json bangumi_titles.json bangumi_details.jsonl calendar.json cover_sources.json detail_tags.json extra.json '
         'hero_art.json official_sites.json posters.json season_covers.json season_index.json')
-PUBLIC = ('index.html app.js discovery.js crops.js showcase.js downloads.js icons.js preferences.js share.js '
-          'motion.js motion.css '
-          'style.css extra.css discovery.css showcase.css preferences.css schedule.css share.css logo.svg lucide-LICENSE')
 
 
 def build_environment(build):

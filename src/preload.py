@@ -1,6 +1,7 @@
 """Preload recent thumbnails and collect high-resolution artwork across the catalog."""
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from datetime import date
+from functools import cache
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 import json
@@ -13,11 +14,6 @@ import bangumi
 import art_preload
 import cache_management
 import posters
-
-try:
-    import requests
-except ImportError:
-    requests = None
 
 sessions = threading.local()
 PROVIDERS = {'lain.bgm.tv':'Bangumi','cdn.myanimelist.net':'MyAnimeList',
@@ -36,24 +32,34 @@ def supplement(a):
         if parsed.scheme!='https' or parsed.hostname not in {'mikanani.me','i0.hdslb.com'}:
             continue
         try:
-            if store_image(key,url):
+            data=store_image(key,url)
+            if data:
                 label=PROVIDERS[parsed.hostname]
                 if cache_management.write_image(posters.THUMBS/(key+'.source'),label.encode()):
                     a['coverSource']=label
-                return True
+                return data
         except (OSError,ValueError):
             continue
-    return False
 
 def source_label(key):
     return PROVIDERS[urlsplit(SOURCES[key]).hostname]
 
+@cache
+def session_class():
+    """Load the optional HTTP client only when a thumbnail needs downloading."""
+    try:
+        from requests import Session
+        return Session
+    except ImportError:
+        return None
+
 def fetch(url, timeout, limit):
-    """Reuse connections for the batch. The standard library works on its own too."""
-    if not requests:
+    """Reuse connections within each worker. The standard library works on its own too."""
+    session = session_class()
+    if session is None:
         return bangumi.read_url(url, timeout=timeout, limit=limit)
     if not hasattr(sessions,'client'):
-        sessions.client = requests.Session()
+        sessions.client = session()
         sessions.client.headers['User-Agent'] = bangumi.UA
     with sessions.client.get(url,timeout=timeout,stream=True) as r:
         if r.status_code != 200:
@@ -67,24 +73,23 @@ def targets(catalog, year):
     return [x for x in list(catalog.values()) if year-9 <= x['year'] <= year]
 
 def available():
-    return {p.stem for root in (posters.THUMBS,bangumi.COVERS)
-            for p,size in cache_management.images(root) if size>0}
+    return {name[:-4] for root in (posters.THUMBS,bangumi.COVERS)
+            for name,info in cache_management.image_entries(root) if info.st_size}
 
 def store_image(key,url):
     data=fetch(url,10,1_500_000)
     if posters.valid_image(data):
         cache_management.write_image(posters.THUMBS/(key+'.jpg'),data)
-        return True
-    return False
+        return data
 
-def download(a):
+def preview(a):
+    """Return the verified bytes directly so the image route need not reopen the file."""
     key=a['id']
     if not key.isdigit() and key not in SOURCES and key not in SEASON:
-        return False
-    if posters.cached_preview(key):
-        return True
-    if posters.cooldown>time.monotonic():
-        return False
+        return
+    cached=posters.cached_preview(key)
+    if cached or posters.cooldown>time.monotonic():
+        return cached
     try:
         if key in SOURCES and not a['pic'].startswith('https://lain.bgm.tv/'):
             return store_image(key,SOURCES[key])
@@ -92,22 +97,21 @@ def download(a):
             return supplement(a)
         url=a['pic']
         if url.startswith((posters.RESIZED,posters.ORIGINAL)):
-            if posters.thumbnail(key,url,timeout=10,reader=fetch):
-                return True
-            if posters.cooldown>time.monotonic():
-                return False
+            data=posters.thumbnail(key,url,timeout=10,reader=fetch)
+            if data or posters.cooldown>time.monotonic():
+                return data
             # An outdated CDN path may still have a valid current image on Bangumi.
         # Some titles have an ID but no URL in the index.
         return store_image(key,'https://api.bgm.tv/v0/subjects/'+key+'/image?type=common')
     except HTTPError as exc:
-        if exc.code==429:
-            delay=exc.headers.get('Retry-After','')
-            posters.cooldown=time.monotonic()+(int(delay) if delay.isdigit() else 120)
-        elif exc.code in (404,410):
+        posters.rate_limit(exc)
+        if exc.code in (404,410):
             return supplement(a)
     except Exception as exc:
         logging.debug('Cover %s: %s',key,exc)
-    return False
+
+def download(a):
+    return bool(preview(a))
 
 class Preloader:
     def __init__(self,catalog,refresh,settings=None):

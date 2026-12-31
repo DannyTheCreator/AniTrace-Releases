@@ -15,6 +15,20 @@ import server
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_detail_tags_endpoint_serves_the_bundled_index(self):
+        http = self.enterContext(server.LocalServer(('127.0.0.1', 0), server.Handler))
+        thread = threading.Thread(target=http.serve_forever, args=(.05,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(http.shutdown)
+        client = HTTPConnection('127.0.0.1', http.server_port, timeout=5)
+        self.addCleanup(client.close)
+        client.request('GET', '/api/detail-tags')
+        response = client.getresponse()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.getheader('Content-Encoding'), 'gzip')
+        self.assertEqual(gzip.decompress(response.read()), (server.DATA/'detail_tags.json').read_bytes())
+
     def test_official_visual_index(self):
         visuals = server.hero_art.ART
         self.assertIn('hero_art.json', build_windows.DATA.split())
@@ -138,13 +152,55 @@ class ReleaseTest(unittest.TestCase):
                 self.assertGreater(response['retryAfter'],86000)
             network.assert_called_once()
 
+    def test_download_requires_local_page_and_valid_client(self):
+        import desktop
+        http = self.enterContext(server.LocalServer(('127.0.0.1', 0), server.Handler))
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(http.shutdown)
+        origin = f'http://127.0.0.1:{http.server_port}'
+        magnet = 'magnet:?xt=urn:btih:' + 'b' * 40 + '&dn=A+%26+B'
+        valid = dict(client='qbittorrent', magnet=magnet)
+
+        def request(body=valid, **headers):
+            client = HTTPConnection('127.0.0.1', http.server_port, timeout=5)
+            headers.setdefault('Content-Type', 'application/json')
+            try:
+                client.request('POST' if body else 'GET', '/api/download', json.dumps(body) if body else None, headers)
+                response = client.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                client.close()
+
+        with patch.object(desktop, 'find_download_client', return_value=Path('qbittorrent.exe')) as find, \
+                patch.object(desktop.subprocess, 'Popen') as launch:
+            self.assertEqual(request(None)[0], 404)
+            self.assertEqual(request()[0], 403)
+            for headers in ({'Origin':'https://example.org'}, {'Host':'example.org'},
+                            {'Sec-Fetch-Site':'cross-site'}, {'Content-Type':'text/plain'}):
+                self.assertEqual(request(**{'Origin':origin, **headers})[0], 403)
+            for item in (dict(valid, path='some.exe'), dict(valid, magnet='file:///test'),
+                         dict(valid, magnet=magnet+'&dn='+'x'*33000), dict(valid, client=None), [valid]):
+                self.assertEqual(request(item, Origin=origin)[0], 400)
+            find.assert_not_called()
+            launch.assert_not_called()
+            self.assertEqual(request(Origin=origin), (200, {'opened':True}))
+            find.assert_called_once_with('qbittorrent')
+            launch.assert_called_once()
+            launch.side_effect = OSError('private path')
+            self.assertEqual(request(Origin=origin), (500, {}))
+            find.return_value = None
+            self.assertEqual(request(dict(valid, client='thunder'), Origin=origin), (404, {'missing':True}))
+            self.assertEqual(launch.call_count, 2)
+
     def test_local_library(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(server, 'DB', Path(folder)/'test.db'), \
                 server.LocalServer(('127.0.0.1', 0), server.Handler) as http:
             thread = threading.Thread(target=http.serve_forever, daemon=True)
             thread.start()
             try:
-                def request(path, body=None, **headers):
+                def request(path, body=None, *, mime=None, **headers):
                     client = HTTPConnection('127.0.0.1', http.server_port, timeout=5)
                     try:
                         if body is None:
@@ -153,6 +209,8 @@ class ReleaseTest(unittest.TestCase):
                             headers['Content-Type'] = 'application/json'
                             client.request('POST', path, json.dumps(body), headers)
                         response = client.getresponse()
+                        if mime:
+                            self.assertEqual(response.getheader('Content-Type'), mime, path)
                         return response.status, response.read()
                     finally:
                         client.close()
@@ -167,8 +225,11 @@ class ReleaseTest(unittest.TestCase):
                     self.assertEqual(status,200)
                     self.assertEqual({a['day'] for a in json.loads(gzip.decompress(body))['items']},set(range(1,8)))
                     self.assertEqual(request('/api/calendar',Host='elsewhere.test')[0],403)
+                types = {'.html':'text/html', '.css':'text/css', '.js':'application/javascript',
+                         '.svg':'image/svg+xml', '':'text/plain'}
                 for asset in build_windows.PUBLIC.split():
-                    self.assertEqual(request('/' + asset), (200, (server.PUBLIC / asset).read_bytes()))
+                    file = server.PUBLIC / asset
+                    self.assertEqual(request('/' + asset, mime=types[file.suffix]), (200, file.read_bytes()))
                 self.assertEqual(request('/browse?year=2025&tag=test'), request('/'))
                 self.assertEqual(request('/movies'), request('/'))
                 self.assertEqual(request('/api/library'), (200, b'{}'))

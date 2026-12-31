@@ -156,7 +156,7 @@ def valid_image(data):
 
 def cached_image(path,limit=4_000_000):
     try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size>limit:return
+        if not cache_management.image_file(path,limit):return
         data=path.read_bytes()
         if valid_image(data):return data
     except FileNotFoundError:

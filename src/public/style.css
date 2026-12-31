@@ -67,7 +67,9 @@ body{
 button,select,input,textarea{font:inherit;color:inherit}
 button,.picker{
   background:none;border:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
-  gap:7px;padding:0;white-space:nowrap;transition:background .16s,color .16s,opacity .16s,transform .18s,box-shadow .16s;
+  gap:7px;padding:0;white-space:nowrap;
+  transition-property:background-color,color,opacity,transform,box-shadow,border-color;
+  transition-duration:var(--motion-quick);transition-timing-function:var(--ease-enter);
 }
 button:disabled{cursor:default}
 button:hover,.picker:hover{color:white}
@@ -92,7 +94,7 @@ body[data-page=home] main.wrap{padding-top:0}
 .head,nav,.search,.actions,.bar,.tabs,.tools,.dialogHead,.end,.tags,.floating,.heat,.line{display:flex;align-items:center}
 header{
   position:sticky;top:0;z-index:7;background:rgb(var(--night) / .92);
-  transition:background-color .2s,box-shadow .2s;
+  transition:background-color var(--motion-panel),box-shadow var(--motion-panel);
 }
 body[data-page=home]:not(.scrolled) header{background:transparent;box-shadow:none}
 body[data-page=home]:not(.scrolled) header:before{
@@ -114,14 +116,15 @@ nav button:hover{color:white}
 nav button.active{color:white;font-weight:650}
 nav button:after{
   content:"";position:absolute;bottom:calc(50% - 22px);height:2px;width:1.12em;
-  border-radius:2px;background:var(--signal,var(--paint));transform:scaleX(0);transition:transform .2s;
+  border-radius:2px;background:var(--signal,var(--paint));transform:scaleX(0);transition:transform var(--motion-panel);
 }
 nav button.active:after{transform:scaleX(1)}
 nav button:focus-visible{outline-offset:-2px}
 .search{
   position:relative;width:clamp(190px,17vw,290px);height:37px;padding:0 12px;gap:9px;
   border:1px solid var(--control-border);border-radius:4px;background:var(--hover);color:var(--sub);
-  transition:width .24s,border-color .15s,background .18s;
+  transition:width var(--motion-view) var(--ease-move),border-color var(--motion-quick),
+    background-color var(--motion-quick),box-shadow var(--motion-quick);
 }
 [data-page=home] .search{background:rgb(var(--night) / .48);backdrop-filter:blur(14px);border-color:#ffffff30}
 .search:focus-within,[data-page=home] .search:focus-within{background:var(--panel);border-color:var(--accent);box-shadow:0 0 0 3px var(--soft)}
@@ -236,7 +239,7 @@ kbd{min-width:19px;text-align:center;font-size:12px;line-height:18px;border:1px 
 .poster,.mini{background:var(--raised);isolation:isolate;overflow:hidden;aspect-ratio:.71;border-radius:var(--radius)}
 .poster:after,.mini:after,.titlePoster:after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px #e2edff1f;pointer-events:none}
 .poster img,.mini img,.fallback,.heroPortrait img,.titlePoster img,.tilePreview{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.poster :is(img,.tilePreview){transition:transform .35s cubic-bezier(.22,.7,.3,1)}
+.poster :is(img,.tilePreview){transition:transform var(--motion-art) var(--ease-enter)}
 img[data-pending-src]{visibility:hidden}
 .fallback{
   display:flex;align-items:center;justify-content:center;gap:12px;flex-direction:column;text-align:center;
@@ -254,7 +257,7 @@ img[data-pending-src]{visibility:hidden}
 .selected .poster:after{box-shadow:inset 0 0 0 3px var(--paint);background:var(--soft)}
 .selected .tick{color:var(--on-accent);background:var(--paint);border-color:var(--paint)}
 .card h3,.desc>span:last-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.card h3{font-size:16px;line-height:1.55;margin:10px 0 4px;color:var(--text);transition:color .16s}
+.card h3{font-size:16px;line-height:1.55;margin:10px 0 4px;color:var(--text);transition:color var(--motion-quick)}
 .card:not(.film):hover h3,.card:not(.film) .entry:focus-visible h3{color:var(--accent)}
 .desc{display:flex;gap:10px;align-items:center;color:var(--dim);font-size:13px;min-height:21px}
 .desc .faceScore{font-size:13px;gap:3px}
@@ -266,7 +269,7 @@ img[data-pending-src]{visibility:hidden}
 }
 .quickBar:before{
   content:'';position:absolute;inset:0;border-radius:inherit;z-index:-1;opacity:0;
-  background:linear-gradient(transparent 60%,#080911ba);transition:opacity .18s;
+  background:linear-gradient(transparent 60%,#080911ba);transition:opacity var(--motion-quick) var(--ease-enter);
 }
 .quickBar button{
   width:33px;height:33px;flex:none;border-radius:50%;pointer-events:auto;color:white;
@@ -327,13 +330,13 @@ dialog h4{font-size:15px;font-weight:600}
 dialog h4 svg{color:var(--accent);margin-right:4px;vertical-align:-3px}
 dialog p:last-child{margin-bottom:0}
 .tags{gap:6px;flex-wrap:wrap;margin-top:10px}
-.tags span{color:var(--sub);background:var(--hover);border-radius:6px;padding:3px 8px;font-size:12px}
+.tags :is(span,.tagLink){color:var(--sub);background:var(--hover);border-radius:6px;padding:3px 8px;font-size:12px}
 .filters,.metrics{display:grid;gap:16px}
 dialog label,legend,.rateHead{display:block;font-weight:500;font-size:14px;color:var(--sub)}
 dialog input,dialog select,textarea,.stepper,.dateField{
   display:block;background:var(--field);border:1px solid var(--control-border);border-radius:9px;
   color:var(--text);font-size:14px;font-weight:400;margin-top:8px;padding:10px 12px;width:100%;min-width:0;
-  transition:box-shadow .15s,border-color .15s;
+  transition:box-shadow var(--motion-quick),border-color var(--motion-quick);
 }
 dialog select{cursor:pointer}
 dialog :is(select,input,textarea):focus-visible,.stepper:focus-within,.dateField:focus-within{
@@ -410,7 +413,7 @@ dialog.settingsDialog{width:min(495px,94vw);height:min(550px,100dvh - 40px);padd
 }
 .markOptions :is(label,button),.rateLine :is(label,button){
   position:relative;display:flex;align-items:center;justify-content:center;cursor:pointer;color:var(--dim);
-  border-radius:8px;transition:background .16s,color .16s;
+  border-radius:8px;transition:background-color var(--motion-quick),color var(--motion-quick);
 }
 .markOptions :is(label,button){height:38px;gap:7px;font-weight:500}
 .markOptions :is(label,button):hover{color:var(--text);background:var(--hover)}
@@ -424,7 +427,7 @@ dialog.settingsDialog{width:min(495px,94vw);height:min(550px,100dvh - 40px);padd
 .rateHead .plain{font-size:13px}
 .rateLine{margin:8px 0 0}
 .rateLine :is(button,label){flex:1;flex-direction:column;gap:3px;padding:4px 0;font:500 12px/1.4 "Segoe UI",sans-serif}
-.rateLine svg{color:var(--hint);transition:transform .15s;stroke-width:1.65}
+.rateLine svg{color:var(--hint);transition:transform var(--motion-quick) var(--ease-enter),color var(--motion-out);stroke-width:1.65}
 .rateLine .rated,.rateLine label:is(:has(:checked),:has(~label :checked)){color:var(--gold)}
 .rateLine .rated svg,.rateLine label:is(:has(:checked),:has(~label :checked)) svg{color:var(--gold);fill:currentColor}
 @media(hover:hover){
@@ -476,7 +479,7 @@ dialog.recordDialog{
 }
 :root:not([data-theme=light]) .workIdentity h3{color:var(--title-color,var(--text))}
 .workIdentity h3.longName{font-size:17px;-webkit-line-clamp:3}
-.recordWork:has([aria-expanded=true]) h3.longName{-webkit-line-clamp:unset}
+.recordWork:has(#workDetails:not([hidden])) h3.longName{-webkit-line-clamp:unset}
 .workIdentity p{margin:4px 0 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.55;color:var(--dim);font-size:13px}
 .workIdentity a{display:inline-flex;align-items:center;gap:5px;font-size:13px;color:var(--sub)}
 .workIdentity a:hover{color:var(--accent)}
@@ -522,7 +525,7 @@ dialog.recordDialog{
 .stepper:after{
   content:"";position:absolute;bottom:-1px;inset-inline:3%;height:2px;border-radius:2px;
   background:var(--signal,var(--paint));pointer-events:none;transform:scaleX(var(--watched,0));transform-origin:left;
-  transition:transform .24s ease-out;
+  transition:transform var(--motion-panel) var(--ease-move);
 }
 .stepper>label{display:flex;align-items:center;flex:1;min-width:0;height:100%;justify-content:center;gap:6px;cursor:text;font-weight:400}
 .stepper button{width:39px;height:100%;color:var(--sub);border-radius:8px}
@@ -570,9 +573,9 @@ dialog.recordDialog{
   .workCover .mini :is(img,.tilePreview){object-position:center var(--crop)}
 }
 @media(min-width:761px){
-  .recordWork:has([aria-expanded=true]){border-right:1px solid var(--border)}
-  .recordWork:has([aria-expanded=true]) .workCover{display:none}
-  .recordWork:has([aria-expanded=true]) .workBackdrop{opacity:.14}
+  .recordWork:has(#workDetails:not([hidden])){border-right:1px solid var(--border)}
+  .recordWork:has(#workDetails:not([hidden])) .workCover{display:none}
+  .recordWork:has(#workDetails:not([hidden])) .workBackdrop{opacity:.14}
   #workDetails{overflow:auto;scrollbar-width:thin;padding-right:8px;margin-right:-8px}
 }
 @media(max-width:760px){

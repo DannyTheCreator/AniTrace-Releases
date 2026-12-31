@@ -1,13 +1,20 @@
 /* Shared transitions for navigation, controls and panels. */
+:root{
+  /* Keep durations in ms. The Web Animations in motion.js use these values too. */
+  --motion-out:90ms;
+  --motion-quick:150ms;
+  --motion-panel:210ms;
+  --motion-view:280ms;
+  --motion-art:380ms;
+  --ease-enter:cubic-bezier(.22,.72,.22,1);
+  --ease-move:cubic-bezier(.28,.12,.18,1);
+  --ease-exit:cubic-bezier(.4,0,.8,.7);
+}
 .collectionHead{display:contents}
 #results{display:flow-root;background:var(--bg)}
 html{scrollbar-gutter:stable}
 
 @media(prefers-reduced-motion:no-preference){
-  :root{
-    --ease-enter:cubic-bezier(.2,.75,.25,1);
-    --ease-exit:cubic-bezier(.4,0,.8,.7);
-  }
   /* The label stays still while the tint glides between segments. */
   :is(.seg,.viewMode) button.active,.facet button[aria-pressed=true],.shareSwatches button[aria-pressed=true]{
     position:relative;isolation:isolate;background:none;box-shadow:none;
@@ -18,22 +25,59 @@ html{scrollbar-gutter:stable}
   }
   .shareSwatches button[aria-pressed=true]:after{background:var(--raised);box-shadow:0 1px 3px #0002}
   nav button:after{transition:none}
-  .airDays :is(b,span,small){transition:color .15s}
-  .periodButton svg:last-child,.facetSwitch svg:last-child,.workTools svg:last-child,.credits summary svg{
-    transition:transform .18s var(--ease-enter)
+  @media(min-width:761px) and (pointer:fine){
+    /* The editor's three radio choices also change when the episode count does. */
+    #entryForm .markOptions{position:relative;--gap:4px;gap:var(--gap)}
+    #entryForm .markOptions:before{
+      content:"";position:absolute;grid-area:1/1/2/2;inset:0;pointer-events:none;
+      background:var(--text);border-radius:8px;box-shadow:0 1px 4px #0003;
+      transition:translate var(--motion-panel) var(--ease-move);
+    }
+    #entryForm .markOptions:has(label:nth-child(2) :checked):before{translate:calc(100% + var(--gap))}
+    #entryForm .markOptions:has(label:nth-child(3) :checked):before{translate:calc(200% + 2 * var(--gap))}
+    #entryForm .markOptions label:has(:checked){background:none;box-shadow:none}
+    :is(.quickBar,.stepper,.markOptions,.workTools) button:enabled:active,
+    :is(.icon,.nextWatch,.get,.closeInspector):enabled:active{transform:scale(.95);transition-duration:var(--motion-out)}
+    :is(.primary,.secondary,.glass):enabled:active{transition-duration:var(--motion-out)}
+    .tagLink,.studioLink,.titleLink,.airWeek .entry,.release,.downloadMenu a{
+      transition:background-color var(--motion-quick),color var(--motion-quick);
+    }
+    .titleCopy .titleTags{align-content:flex-start}
+    /* Keep the form and its focus still when the artwork changes to credits. */
+    .recordWork[data-motion] #workDetails{animation:none}
+    .recordWork[data-motion=expand]{--shift:0 8px}
+    .recordWork[data-motion=collapse]{--shift:0 -8px}
+    .recordWork::view-transition{pointer-events:none}
+    .recordWork::view-transition-group(root){animation:none}
+    .recordWork::view-transition-old(root){animation:resultOut var(--motion-out) ease-out both}
+    .recordWork::view-transition-new(root){animation:resultIn var(--motion-panel) var(--ease-enter) 55ms both}
+  }
+  .airDays :is(b,span,small){transition:color var(--motion-quick) var(--ease-enter)}
+  :is(.periodButton,.facetSwitch,.workTools button,.get,.moreTitleTags) svg:last-child,.credits summary svg{
+    transition:transform var(--motion-panel) var(--ease-enter)
   }
   .seasonSelect:has(.periodMenu:not([hidden])) .periodButton svg:last-child{transform:rotate(180deg)}
-  .periodMenu{
-    transition:opacity .14s,translate .16s var(--ease-enter),display .16s allow-discrete;
+  .periodMenu,#cardPreview,.downloadMenu{
+    --offset:0 -5px;
+    transition:opacity var(--motion-quick),translate var(--motion-quick) var(--ease-enter),
+      display var(--motion-quick) allow-discrete,overlay var(--motion-quick) allow-discrete;
   }
-  .periodMenu[hidden]{opacity:0;translate:0 -4px;pointer-events:none}
-  @starting-style{.periodMenu:not([hidden]){opacity:0;translate:0 -5px}}
+  #cardPreview[data-side=left]{--offset:5px 0}
+  #cardPreview[data-side=right]{--offset:-5px 0}
+  #cardPreview[data-side=above]{--offset:0 5px}
+  .periodMenu[hidden],#cardPreview[hidden],.downloadMenu:not(:popover-open){
+    opacity:0;translate:var(--offset);pointer-events:none;
+    transition-duration:var(--motion-out);transition-timing-function:var(--ease-exit);
+  }
+  @starting-style{
+    .periodMenu:not([hidden]),#cardPreview:not([hidden]),.downloadMenu:popover-open{opacity:0;translate:var(--offset)}
+  }
   /* A filter selection can redraw the heading without replaying a fold. */
   @supports (interpolate-size:allow-keywords) and (transition-behavior:allow-discrete){
     .foldable{
       interpolate-size:allow-keywords;overflow:clip;overflow-clip-margin:5px;
-      transition:height .22s var(--ease-enter),padding-block .22s var(--ease-enter),
-        opacity .14s,display .22s allow-discrete;
+      transition:height var(--motion-panel) var(--ease-move),padding-block var(--motion-panel) var(--ease-move),
+        opacity var(--motion-quick),display var(--motion-panel) allow-discrete;
     }
     .foldable[hidden]{height:0;opacity:0;padding-block:0}
     @starting-style{.foldable:not([hidden]){height:0;opacity:0;padding-block:0}}
@@ -41,8 +85,8 @@ html{scrollbar-gutter:stable}
 
   /* Align both snapshots at the top. Interpolating their heights would stretch
      every cover when seven compact columns turn into one long list. */
-  #results[data-motion]{--shift:0 0;--duration:150ms;--delay:18ms}
-  #results:is([data-motion=scope],[data-motion=layout]){--shift:0 9px;--duration:190ms;--delay:50ms}
+  #results[data-motion]{--shift:0 5px;--delay:40ms}
+  #results:is([data-motion=scope],[data-motion=layout]){--shift:0 9px;--delay:55ms}
   #results[data-motion=scope]:has(.airWeek),#results[data-motion=layout]:has(.wideCards){--shift:0 -7px}
   #results[data-motion=nextDay]{--shift:12px 0;--delay:36ms}
   #results[data-motion=previousDay]{--shift:-12px 0;--delay:36ms}
@@ -52,37 +96,84 @@ html{scrollbar-gutter:stable}
     height:auto;object-fit:contain;object-position:top left;
     mix-blend-mode:normal;pointer-events:none;
   }
-  #results::view-transition-old(root){animation:resultOut 100ms ease-in-out both}
-  #results::view-transition-new(root){animation:resultIn var(--duration) var(--ease-enter) var(--delay) both}
+  #results::view-transition-old(root){animation:resultOut var(--motion-out) ease-in-out both}
+  #results::view-transition-new(root){animation:resultIn var(--motion-panel) var(--ease-enter) var(--delay) both}
   @keyframes resultOut{to{opacity:0}}
   @keyframes resultIn{from{opacity:0;translate:var(--shift)}}
 
-  :root[data-motion=theme]::view-transition{pointer-events:none}
-  :root[data-motion=theme]::view-transition-group(root){animation-duration:.18s}
+  /* Keep the header and its moving underline outside the page dissolve. */
+  :root[data-motion]::view-transition{pointer-events:none}
+  :root[data-motion=page] header{view-transition-name:site-header}
+  ::view-transition-group(site-header),::view-transition-new(site-header){animation:none}
+  ::view-transition-old(site-header){display:none}
+  :root[data-motion=page]::view-transition{background:var(--bg)}
+  :root[data-motion=page]::view-transition-group(root){animation:none}
+  :root[data-motion=page]::view-transition-old(root){
+    mix-blend-mode:normal;animation:resultOut var(--motion-out) ease-in-out both;
+  }
+  :root[data-motion=page]::view-transition-new(root){
+    mix-blend-mode:normal;--shift:0 9px;animation:resultIn var(--motion-panel) var(--ease-enter) 55ms both;
+  }
+  :root[data-motion=theme]::view-transition-group(root){animation-duration:var(--motion-panel)}
   /* The page already crossfades. Capture the final colors of every card. */
   :root[data-motion=theme] :is(header,button,label,input,select,textarea,.stepper,.dateField,
     .card h3,.airDays b,.airDays span,.airDays small,.chart .ordinal){transition-property:opacity,transform}
-  .palettePicker label{transition:background-color .16s,box-shadow .16s,color .16s}
-  .inspector .scene{transition:opacity .2s var(--ease-enter)}
+  .palettePicker label{transition:background-color var(--motion-quick),box-shadow var(--motion-quick),color var(--motion-quick)}
+  .inspector .scene,.recordWork .workBackdrop{transition:opacity var(--motion-panel) var(--ease-enter)}
 
   /* Use the native dialog lifecycle, including Escape and backdrop dismissals. */
   dialog,dialog::backdrop{
-    transition:opacity .14s var(--ease-exit),translate .14s var(--ease-exit),
-      display .14s allow-discrete,overlay .14s allow-discrete;
+    transition:opacity var(--motion-quick),translate var(--motion-quick),scale var(--motion-quick),
+      display var(--motion-quick) allow-discrete,overlay var(--motion-quick) allow-discrete;
+    transition-timing-function:var(--ease-exit);
   }
-  dialog[open],dialog[open]::backdrop{transition-duration:.2s;transition-timing-function:var(--ease-enter)}
+  /* Only exiting needs discrete display. A live block-to-grid switch would
+     otherwise lay out the editor as one column for the first few frames. */
+  dialog[open],dialog[open]::backdrop{
+    transition-property:opacity,translate,scale;
+    transition-duration:var(--motion-panel);transition-timing-function:var(--ease-enter);
+  }
   dialog:not([open]),dialog:not([open])::backdrop{opacity:0;pointer-events:none}
-  dialog:not([open]){translate:0 5px}
+  dialog:not([open]){translate:0 5px;scale:.99}
   @starting-style{
-    dialog[open]{opacity:0;translate:0 8px}
+    dialog[open]{opacity:0;translate:0 8px;scale:.985}
     dialog[open]::backdrop{opacity:0}
+  }
+
+  /* Only the dialog changes. The shell grows between the two real bounds,
+     while the two snapshots keep the text at its original size. */
+  :root[data-motion=dialog]{view-transition-name:none}
+  :root[data-motion=dialog] #modal[open]{view-transition-name:dialog;box-shadow:none;border-color:transparent}
+  ::view-transition-group(dialog),::view-transition-group(cover){
+    animation-duration:var(--motion-view);animation-timing-function:var(--ease-enter);
+    overflow:clip;pointer-events:none;
+  }
+  ::view-transition-group(dialog){
+    background:var(--panel);border-radius:10px;box-shadow:0 25px 100px #0009,0 0 0 1px #ffffff17;
+  }
+  :root[data-theme=light]::view-transition-group(dialog){box-shadow:0 22px 74px #1425433b}
+  ::view-transition-old(dialog),::view-transition-new(dialog){
+    width:100%;height:100%;object-fit:none;mix-blend-mode:normal;
+  }
+  ::view-transition-old(dialog){animation:resultOut var(--motion-out) ease-out both}
+  ::view-transition-new(dialog){--shift:0 7px;animation:resultIn var(--motion-panel) var(--ease-enter) 55ms both}
+  @media(min-width:761px) and (min-height:575px){
+    :root[data-motion=dialog] #modal :is(.quickTitle .mini,.workCover){view-transition-name:cover}
+    ::view-transition-group(cover){border-radius:9px 0 0 0}
+    ::view-transition-old(cover),::view-transition-new(cover){
+      width:100%;height:100%;object-fit:cover;object-position:center top;
+      animation-duration:var(--motion-panel);
+    }
   }
   #workDetails:not([hidden]),#cacheConfirm:not([hidden]),
   .sharePreview canvas:not([hidden]),.sourceBio[open] .bio,.credits[open] p{
-    animation:panelIn .16s var(--ease-enter);
+    animation:panelIn var(--motion-quick) var(--ease-enter);
   }
   @keyframes panelIn{from{opacity:0;translate:0 -4px}}
-  #toast .floating{animation:noticeIn .18s var(--ease-enter),noticeOut .14s 6.36s var(--ease-exit) forwards}
+  #toast .floating{
+    animation:noticeIn var(--motion-panel) var(--ease-enter),
+      noticeOut var(--motion-quick) calc(6500ms - var(--motion-quick)) var(--ease-exit) forwards;
+  }
   @keyframes noticeIn{from{opacity:0;translate:0 7px}}
   @keyframes noticeOut{to{opacity:0;translate:0 4px}}
 }

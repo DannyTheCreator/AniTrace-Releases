@@ -65,7 +65,7 @@ def source(item):
     return posters.original_url(item['id'], item.get('pic', '')) or ''
 
 
-def stamp(path):
+def stamp(path, file_info=None):
     """Tie progress to the actual file and the reviewed artwork version."""
     key = cache_management.image_key(path)
     entry = hero_art.ART.get(key)
@@ -74,9 +74,9 @@ def stamp(path):
             return ''
     # Old checkpoints may count a background or a text layer as a finished
     # visual. Check the small source header before trusting that record.
-    if path.suffix == '.scene' and not scene_art.read(path, header_only=True):
+    if path.suffix == '.scene' and not scene_art.catalog_entry(path, file_info):
         return ''
-    stat = path.stat()
+    stat = file_info if file_info is not None else path.stat()
     version = entry['sha256'][:16] if entry else ''
     return f'{path.suffix}:{stat.st_size}:{stat.st_mtime_ns}:{version}'
 
@@ -113,11 +113,8 @@ def record_stamp(key, mark):
     return mark
 
 
-def order(item):
-    # Start with this season, then work through the rest, including old titles.
-    today = date.today()
+def order(item, current):
     period = (item.get('year', 0), item.get('q', 0))
-    current = (today.year, (today.month-1)//3)
     return (period != current, item['id'] not in hero_art.ART,
             -period[0], -period[1], -int(item.get('votes') or 0), item['id'])
 
@@ -225,17 +222,16 @@ class ArtworkPreloader:
             saved = self.load()
         now = time.time()
         files = {}
-        for path, _ in cache_management.images(posters.ORIGINALS, ('.jpg', '.scene', '.hero')):
+        for name, info in cache_management.image_entries(posters.ORIGINALS, ('.jpg', '.scene', '.hero')):
+            path = posters.ORIGINALS / name
             key = cache_management.image_key(path)
-            if key in self.catalog:
-                try:
-                    mark = stamp(path)
-                    if mark:
-                        local = files.setdefault(key, {})
-                        if path.suffix not in local or path.stem != key:
-                            local[path.suffix] = mark
-                except FileNotFoundError:
-                    continue
+            if key not in self.catalog:
+                continue
+            mark = stamp(path, info)
+            if mark:
+                local = files.setdefault(key, {})
+                if path.suffix not in local or path.stem != key:
+                    local[path.suffix] = mark
         rows = {}
         jobs = []
         for item in list(self.catalog.values()):
@@ -287,7 +283,10 @@ class ArtworkPreloader:
             self.records = rows
             self.recheck.difference_update(changed)
             self.loaded = True
-        return sorted(jobs, key=lambda item: (item['id'] in rows, order(item)))
+        # Use the same season across this scan even when it crosses midnight.
+        today = date.today()
+        current = (today.year, (today.month-1)//3)
+        return sorted(jobs, key=lambda item: (item['id'] in rows, order(item, current)))
 
     def background_lookup(self, item):
         if not self.suspended() and posters.cooldown <= time.monotonic():

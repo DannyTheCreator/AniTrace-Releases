@@ -130,3 +130,100 @@ test('picture and subtitle badges handle common release titles',()=>{
   assert.deepEqual([...releaseTags('[720p][CHS]')],['720P','简中']);
   assert.deepEqual([...releaseTags('简单生活 繁星 17201 4.2GB')],[]);
 });
+
+test('desktop asks first, while the simple link and copy action remain available',()=>{
+  const item=row('a','示例',{sources:['dmhy'],tags:[]});
+  const button=context.releaseItem(item,5,false,true);
+  assert.match(button,/popovertarget="download-5"/);
+  assert.match(button,/data-do="copy" data-v="5"/);
+  assert.doesNotMatch(button,/href="magnet:/);
+  assert.match(context.releaseItem(item,5,false,false),/<a class="get" href="magnet:/);
+  const options=context.downloadOptions(item);
+  assert.match(options,/disabled>.*未提供种子/s);
+  assert.match(options,/data-client="thunder"/);
+  assert.match(options,/data-client="qbittorrent"/);
+  assert.match(options,/class="defaultClient" href="magnet:/);
+});
+
+test('the browser option uses a matching torrent across tabs without changing the source title',()=>{
+  const torrent='https://mikanani.me/Download/20261229/'+'a'.repeat(40)+'.torrent';
+  const other='https://nyaa.si/download/123.torrent';
+  const direct=row('a','原名');
+  const groups={dmhy:[direct,row('b','另一集')],mikan:[row('a','译名',{torrent})],
+    nyaa:[row('a','English',{torrent:other})]};
+  for(const site of ['all','dmhy','mikan','nyaa']){
+    const {rows}=releaseRows({groups,site,errors:{}});
+    assert.equal(rows[0].torrent,site==='nyaa'?other:torrent);
+    assert.ok(context.downloadOptions(rows[0]).includes('href="'+rows[0].torrent+'"'));
+    if(site==='dmhy'){
+      assert.equal(rows[0].title,'原名');
+      assert.deepEqual([...rows[0].sources],['dmhy']);
+      assert.equal(rows[1].torrent,'');
+    }
+  }
+  assert.equal(direct.torrent,undefined);
+  for(const url of ['javascript:alert(1)',torrent+'?redirect=1',other.replace('nyaa.si','nyaa.si.fake.example'),undefined]){
+    assert.doesNotMatch(context.torrentOption(url),/href=/);
+  }
+});
+
+test('a named choice sends one request for the original item, with no fallback on a missing client',async()=>{
+  const requests=[],status={isConnected:true};
+  const menu={hasAttribute:()=>!!menu.busy,setAttribute:()=>menu.busy=true,removeAttribute:()=>menu.busy=false,
+    querySelector:()=>status,hidePopover:()=>assert.fail('keep other options open')};
+  const choice={menu,row:row('b','示例')};
+  context.fetch=async (url,request)=>{
+    requests.push({url,...request});
+    return {ok:false,status:404,json:async()=>({missing:true})};
+  };
+  try{
+    await Promise.all([context.launchDownload(choice,'thunder'),context.launchDownload(choice,'thunder')]);
+    assert.equal(requests.length,1);
+    assert.equal(requests[0].url,'/api/download');
+    assert.equal(requests[0].method,'POST');
+    assert.equal(requests[0].priority,'high');
+    assert.deepEqual(JSON.parse(requests[0].body),{client:'thunder',magnet:choice.row.magnet});
+    assert.match(status.textContent,/未找到迅雷/);
+    assert.equal(menu.busy,false);
+  }finally{delete context.fetch}
+});
+
+test('a delayed feed can reorder the list without losing the receipt or launching Thunder twice',async()=>{
+  const sent=row('a','第一话'),other=row('b','第二话');
+  const timers=[],requests=[],labels=[{},{}];
+  const buttons=labels.map((label,index)=>({dataset:{index},querySelector:()=>label}));
+  const view={choose:true,shown:[sent,other]};
+  context.view=view;
+  vm.runInContext('releaseView=view',context);
+  context.resourceModal.querySelectorAll=()=>buttons;
+  context.setTimeout=fn=>timers.push(fn);
+  let finish;
+  context.fetch=(url,options)=>{
+    requests.push(JSON.parse(options.body));
+    return new Promise(resolve=>{finish=()=>resolve({ok:true,json:async()=>({opened:true})})});
+  };
+  function choice(item){
+    const status={isConnected:true};
+    const menu={hasAttribute:()=>false,setAttribute(){},removeAttribute(){},hidePopover(){},querySelector:()=>status};
+    return {row:item,menu};
+  }
+  try{
+    const original=choice(sent),request=context.launchDownload(original,'thunder');
+    assert.equal(labels[0].textContent,'发送中');
+    original.menu.querySelector().isConnected=false;
+    const later={...sent,magnet:sent.magnet+'&tr=udp://tracker.example.org'};
+    view.shown=[other,later];
+    await context.launchDownload(choice(later),'thunder');
+    finish();
+    await request;
+    assert.deepEqual(labels.map(item=>item.textContent),['下载','已发送']);
+    await context.launchDownload(choice(later),'thunder');
+    assert.deepEqual(requests,[{client:'thunder',magnet:sent.magnet}]);
+    timers.shift()();
+    assert.equal(labels[1].textContent,'下载');
+  }finally{
+    vm.runInContext('releaseView=null;deliveries.clear()',context);
+    delete context.setTimeout;delete context.fetch;delete context.view;
+    delete context.resourceModal.querySelectorAll;
+  }
+});

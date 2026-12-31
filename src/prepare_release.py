@@ -29,7 +29,7 @@ REPOSITORY_FILES = (
     '.gitattributes .gitignore .github/workflows/windows.yml README.md '
     'docs/README.md docs/tracking.md docs/artwork.md docs/privacy.md '
     'docs/assets/wordmark.svg docs/assets/download.svg docs/assets/portable.svg '
-    'docs/assets/home.jpg docs/assets/schedule.jpg docs/assets/progress.jpg '
+    'docs/assets/home.jpg docs/assets/schedule.jpg docs/assets/tags.jpg docs/assets/progress.jpg '
     'docs/assets/library.jpg docs/assets/stats.jpg'
 )
 FILES = (

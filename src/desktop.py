@@ -42,27 +42,85 @@ def activate_existing():
     raise RuntimeError('已有实例正在启动或退出，请稍后重试。')
 
 
-def find_chrome():
+def _registry_strings(key, name=''):
     import winreg
 
-    key = r'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe'
     for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
             try:
                 with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | view) as reg:
-                    value, kind = winreg.QueryValueEx(reg, '')
+                    value, kind = winreg.QueryValueEx(reg, name)
                 if kind in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
-                    path = Path(os.path.expandvars(value.strip('"')))
-                    if path.is_absolute() and path.name.lower() == 'chrome.exe' and path.is_file():
-                        return path
+                    yield os.path.expandvars(value.strip())
             except OSError:
                 pass
+
+
+def _installed_exe(path, name):
+    try:
+        return path.is_absolute() and path.name.lower() == name and path.is_file()
+    except OSError:
+        return False
+
+
+def find_chrome():
+    for value in _registry_strings(r'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe'):
+        path = Path(value.strip('"'))
+        if _installed_exe(path, 'chrome.exe'):
+            return path
     for name in ('LOCALAPPDATA', 'ProgramFiles', 'ProgramFiles(x86)'):
         if os.environ.get(name):
             path = Path(os.environ[name]) / 'Google/Chrome/Application/chrome.exe'
             if path.is_file():
                 return path
     return None
+
+
+def _download_candidates(client):
+    exe = client + '.exe'
+    for value in _registry_strings(rf'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}'):
+        yield Path(value.strip('"'))
+    if client == 'qbittorrent':
+        for value in _registry_strings(r'SOFTWARE\qBittorrent', 'InstallLocation'):
+            yield Path(value.strip('"')) / exe
+        protocol = 'qBittorrent.Url.Magnet'
+        folders = ('qBittorrent',)
+    else:
+        protocol = 'thunder'
+        folders = ('Thunder Network/Thunder/Program', 'Thunder/Program')
+    for key in (protocol, rf'Applications\{exe}', 'magnet'):
+        for command in _registry_strings(rf'SOFTWARE\Classes\{key}\shell\open\command'):
+            # Use only the executable path. Never replay association commands or arguments.
+            if command:
+                yield Path(command.split('"', 2)[1] if command.startswith('"') else command.split(maxsplit=1)[0])
+    for name in ('ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'):
+        if os.environ.get(name):
+            for folder in folders:
+                yield Path(os.environ[name]) / folder / exe
+
+
+def find_download_client(client):
+    if client not in ('qbittorrent', 'thunder'):
+        raise ValueError('Unknown download client')
+    if sys.platform == 'win32':
+        for path in _download_candidates(client):
+            if len(path.drive) == 2 and _installed_exe(path, client + '.exe'):
+                return path
+    return None
+
+
+def open_download_client(client, magnet):
+    from releases import clean_magnet
+
+    if not magnet or clean_magnet(magnet) != magnet:
+        raise ValueError('Invalid magnet')
+    path = find_download_client(client)
+    if not path:
+        raise FileNotFoundError(client)
+    args = [str(path), magnet]
+    if client == 'thunder':
+        args.append('-StartType:magnet')
+    subprocess.Popen(args, cwd=path.parent)
 
 
 def open_browser(url):

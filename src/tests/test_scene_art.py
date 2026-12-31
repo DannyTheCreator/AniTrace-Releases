@@ -45,6 +45,9 @@ class SourceTest(unittest.TestCase):
             self.assertTrue(scene_art.origin(url))
 
     def test_same_origin_and_title_required(self):
+        for char in ['\\', *map(chr, range(32))]:
+            with self.subTest(char=char), self.assertRaises(ValueError):
+                scene_art.origin('https://studio.example/kv'+char+'.jpg')
         for url in ('http://studio.example/', 'https://u@studio.example/', 'https://127.0.0.1/',
                     'https://localhost/', 'https://studio.example:8443/', 'https://studio.example\\@local/'):
             with self.subTest(url=url), self.assertRaises(ValueError):

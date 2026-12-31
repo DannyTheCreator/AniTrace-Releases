@@ -6,6 +6,7 @@
 
 - [bangumi-data](https://github.com/bangumi-data/bangumi-data) 提供标题、译名、网站 ID、播出日期与类型，采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。
 - [Anime Offline Database](https://github.com/manami-project/anime-offline-database) 提供季度、集数、标签、制作公司和关联信息。使用了 2026-07-04 的[数据版本与许可](https://github.com/manami-project/anime-offline-database/blob/2026-27/LICENSE)。
+- [详细标签索引](data/detail_tags.json) 使用 [bangumi-data 0.3.242](https://unpkg.com/bangumi-data@0.3.242/dist/data.json) 中的网站 ID，按基础目录的匹配顺序关联 [Anime Offline Database 2026-27](https://github.com/manami-project/anime-offline-database/releases/tag/2026-27)。[生成脚本](catalog.py) 还按动画条目 ID 读取 [Bangumi 官方归档](https://github.com/bangumi/Archive) `dump-2026-12-22.210341Z.zip` 中的公共标签和标记次数至少为 5 的常用标签，仅保留选定词表内的标签。来源、受众优先采用公共分类。索引包含分组、同义词、基础目录内的作品 ID 和标签展示顺序。界面数字按本地匹配的作品数计算。许可沿用基础数据库及各来源声明。
 - 合并后的基础数据库按 [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 提供，来自 Anime Offline Database 的内容适用 [Database Contents License 1.0](https://opendatacommons.org/licenses/dbcl/1-0/)。各来源的署名和内容许可继续保留。桌面用户可以在对应版本的 GitHub Release 中下载源码获取相同的 JSON 文件。
 
 ## 放送、索引和在线内容
@@ -22,7 +23,7 @@
 
 ## 文档截图
 
-[首页](../README.md)和[使用指南](../docs/README.md)中的图片截自放課後 1.2.0，收藏和进度为演示记录。截图中的动画画面、海报和作品标志归各自权利人所有。首页展示《异国日记》，进度示例展示《葬送的芙莉莲》，宣传图出处见[精选图索引](data/hero_art.json)。桌面程序不内置这些截图。
+[首页](../README.md)和[使用指南](../docs/README.md)中的详细标签截图来自放課後 1.3.0，其余界面截图来自 1.2.0。收藏和进度为演示记录。截图中的动画画面、海报和作品标志归各自权利人所有。首页展示《异国日记》，进度示例展示《葬送的芙莉莲》，宣传图出处见[精选图索引](data/hero_art.json)。桌面程序不内置这些截图。
 
 ## 程序组件
 

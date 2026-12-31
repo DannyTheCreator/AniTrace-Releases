@@ -190,8 +190,7 @@ def get(key, *, cached=False, version=''):
         paths = list(local_paths(key, info))
         for path in paths:
             try:
-                details = path.lstat()
-                if not stat.S_ISREG(details.st_mode) or not 0 < details.st_size <= LIMIT:
+                if not cache_management.image_file(path, LIMIT):
                     continue
                 data = path.read_bytes()
                 if matches(data, info) and ART.get(key) == info:

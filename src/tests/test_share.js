@@ -38,6 +38,29 @@ test('quarterly and watched lists respect personal statuses and exclude private 
   }
 });
 
+test('library share starts on an available season for a first watch, without exposing notes or ratings',()=>{
+  const {libraryShareDefaults}=load();
+  const first=entry('first',{status:'watch',progress:7,score:9});
+  const other=entry('older',{status:'watch',year:2025,q:1,updated:first.updated-1});
+  const wish=entry('wish',{year:2026,status:'wish',updated:first.updated+1});
+  for(const kind of ['watched','season']){
+    const rows=[wish,other,first];
+    const initial=libraryShareDefaults(kind,rows,'2026-3');
+    assert.equal(initial.kind,'season');
+    assert.equal(initial.season,'2023-3');
+    const plan=sharePlan(initial.kind,rows,initial.season,'2026-3');
+    assert.equal(ids(plan),'first');
+    assert.equal(plan.entries[0].review,'');
+    assert.equal(plan.entries[0].score,0);
+    assert.ok(plan.options.some(([v])=>v==='2026-3'));
+    assert.equal(sharePlan('season',rows,'2026-3','2026-3').entries.length,0);
+  }
+  assert.equal(libraryShareDefaults('season',[first,other],'2025-1').season,'2025-1');
+  assert.equal(libraryShareDefaults('watched',[first,entry('done')],'2026-3').kind,'watched');
+  assert.equal(libraryShareDefaults('watched',[wish],'2026-3').kind,'watched');
+  assert.equal(libraryShareDefaults('watched',[],'2026-3').kind,'watched');
+});
+
 test('the atlas full-year choice groups by broadcast year across quarters, independent of completion dates',()=>{
   const rows=[...saved,entry('winter',{year:2023,q:0,date:'2026-02-01'})];
   const full=sharePlan('season',rows,undefined,'2023-all');

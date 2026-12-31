@@ -169,7 +169,7 @@ function sampleCrop(image,aspect){
   const ratio=image.naturalHeight/image.naturalWidth;
   const canvas=document.createElement('canvas');
   const w=canvas.width=Math.max(1,Math.min(80,Math.round(160/ratio))),h=canvas.height=Math.max(1,Math.min(160,Math.round(w*ratio)));
-  const ctx=canvas.getContext('2d');
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
   ctx.drawImage(image,0,0,w,h);
   return chooseCrop(ctx.getImageData(0,0,w,h).data,w,h,aspect);
 }
@@ -434,7 +434,7 @@ function heroTags(a){
 }
 function filmMeta(a,home){
   const score=a.score?bangumiLink(a,`<strong aria-label="Bangumi ${a.score.toFixed(1)} 分，${(a.votes||0).toLocaleString()} 人评分">${icon('star',16)}${a.score.toFixed(1)}</strong>`,'scoreLink'):'';
-  const tags=home?heroTags(a).map(t=>'<span>'+esc(t)+'</span>').join(''):'';
+  const tags=home?heroTags(a).map(t=>'<span>'+tagLink(t)+'</span>').join(''):'';
   const date=home?'':'<span>'+seasonName(a)+'</span>';
   return `<div class="filmMeta">${score}${date}<b>${esc(a.type)}</b>
     <span>${a.eps?ep(a):releaseStatus(a)}</span>${tags}</div>`;
@@ -552,11 +552,14 @@ function finishedShows(){
   const ended=all.filter(a=>['TV','ONA'].includes(a.type)&&a.eps>1&&a.end&&a.end<=date&&a.end>=a.date);
   const rated=ended.filter(a=>a.score>=7&&a.votes>=30);
   const high=rated.length>=gemsSize;
-  const rows=high?rated:ended.filter(choose);
   // Give unseen titles outside the current year's shelves the first few places.
-  const seen=a=>Number(!!records[a.id]||priority.includes(a.id)||a.year===currentYear);
+  const fresh=[],familiar=[];
+  for(const a of high?rated:ended.filter(choose)){
+    if(records[a.id]||a.rank<priority.length||a.year===currentYear)familiar.push(a);
+    else fresh.push(a);
+  }
   const withinGroup=high?byScore:ranked;
-  rows.sort((a,b)=>seen(a)-seen(b)||withinGroup(a,b));
+  const rows=fresh.sort(withinGroup).concat(familiar.sort(withinGroup));
   // A short list can still offer a fresh second page without repeating most of the first.
   const size=rows.length>gemsSize?Math.min(gemsSize,Math.floor(rows.length/2)):rows.length;
   return {title:high?'完结佳作':'完结补番',rows,size};
@@ -588,7 +591,7 @@ function mixGems(){
   }
   row.innerHTML=gemBatch().map(a=>filmCard(a,'gems')).join('');
   row.scrollLeft=0;
-  window.uiMotion?.enter(row);
+  window.uiMotion?.enter(row,'list');
   for(const card of row.children){
     coverObserver.observe(card);
     observer.observe(card);
@@ -817,6 +820,9 @@ function pointToTile(track){
 // Keep the slot at its full size until the last frame. Clip the panel and
 // translate the neighbouring rows together, without laying out the page per frame.
 let inspectorMotion;
+window.matchMedia?.('(prefers-reduced-motion: reduce)').addEventListener?.('change',event=>{
+  if(event.matches)finishInspectorMotion();
+});
 function finishInspectorMotion(shelf){
   if(!inspectorMotion)return;
   const {slot,clip,rows,from,to}=inspectorMotion;
@@ -832,7 +838,8 @@ function finishInspectorMotion(shelf){
 function moveInspector(slot,opening,target=scrollY,visible){
   const shelf=slot.parentElement,previous=finishInspectorMotion(shelf);
   const height=slot.getBoundingClientRect().height;
-  if(!height||!slot.animate||matchMedia('(prefers-reduced-motion: reduce)').matches){
+  const options=window.uiMotion?.expansion(opening);
+  if(!height||!slot.animate||!options){
     if(!opening)slot.remove();
     return;
   }
@@ -852,7 +859,6 @@ function moveInspector(slot,opening,target=scrollY,visible){
   for(let el=(shift||offset)&&shelf;el&&el.getBoundingClientRect().bottom>-Math.max(offset,shift);el=el.previousElementSibling){
     rows.push([el,offset,shift]);
   }
-  const options={duration:opening?240:210,easing:'cubic-bezier(.25,.64,.33,1)',fill:'both'};
   const clip=slot.animate({clipPath:[from,to].map(h=>`inset(0 0 ${(1-h/height)*100}% 0)`)},options);
   const motions=rows.map(([el,y1,y2])=>el.animate({transform:[`translateY(${y1}px)`,`translateY(${y2}px)`]},options));
   inspectorMotion={slot,clip,rows:motions,from,to};
@@ -900,7 +906,7 @@ function inspectTile(entry,tab='overview',fromPointer=false){
   if(first)syncURL();
   else discardInspector();
   inspector={key,id,tab,fromPointer};
-  mountInspector();
+  mountInspector(true);
   const panel=$('#inspector'),head=$('header').offsetHeight;
   // If a previous panel was above the clicked row, compensate for its removal
   // before painting. Scroll only as far as needed to see the new panel.
@@ -923,7 +929,7 @@ function closeInspector(){
   inspectorBack=true;
   history.back();
 }
-function mountInspector(){
+function mountInspector(entering=false){
   const entry=inspectorTile(inspector);
   if(!entry){inspector=null;return}
   const a=index[inspector.id],track=entry.closest('.filmTrack');
@@ -944,6 +950,7 @@ function mountInspector(){
     </div>
   </section></div>`);
   const panel=$('#inspector');
+  if(entering)panel.classList.add('entering');
   upgradeInspector(a,panel);
   if(panel.isConnected)inspectorObserver.observe(panel);
   showInspectorTab(inspector.tab,false);
@@ -977,7 +984,7 @@ function refreshInspector(a,partName){
     const image=$('#inspector .scene.fromPoster');
     if(image&&!image.querySelector('img')&&coverURL(a,false,'scene'))image.innerHTML=poster(a,'scene');
   }
-  if(partName==='subject'||tab==='similar'&&partName==='subjects'||tab==='credits'&&['persons','characters','retry'].includes(partName)){
+  if(partName==='subject'||partName==='persons'||tab==='similar'&&partName==='subjects'||tab==='credits'&&['characters','retry'].includes(partName)){
     paintInspector(a);
   }
 }
@@ -986,14 +993,14 @@ function paintInspector(a){
   const focus=body.contains(document.activeElement)?document.activeElement:null;
   const range=inspector.range;
   if(tab==='overview'){
-    const studio=studioName(a),tags=displayTags(a).slice(0,4);
-    const row=tags.map(t=>tagNames.includes(t)?btn('browseTag',t,esc(t),'','浏览「'+t+'」'):'<span>'+esc(t)+'</span>').join('');
+    const studio=studioLinks(a),tags=displayTags(a).slice(0,4);
+    const row=tags.map(t=>tagLink(t)).join('');
     const desc=story(a);
     body.innerHTML=`<div class="filmCopy">${formatLine(a)}${filmTitle(a,'h2',true)}${filmMeta(a,false)}
       ${desc?'<p>'+esc(desc)+'</p>':''}
       ${filmActions(a)}
       <div class="filmFacts">
-        ${studio?'<div><span>制作</span><b>'+studioLinks(a)+'</b></div>':''}
+        ${studio?'<div><span>制作</span><b>'+studio+'</b></div>':''}
         ${row?'<div><span>类型</span><div>'+row+'</div></div>':''}
       </div></div>`;
   }else{
@@ -1002,10 +1009,7 @@ function paintInspector(a){
     if(tab==='similar')body.innerHTML=shelfRecommendations(a);
     if(tab==='credits')body.innerHTML=`<div class="shelfCredits">${title}${shelfCredits(a)}${detailNotice(a)}</div>`;
   }
-  if(range!==undefined&&$('#episodeRange')&&+range<a.eps){
-    $('#episodeRange').value=range;
-    $('.episodeNumbers').innerHTML=episodeNumbers(a,+range);
-  }
+  restoreEpisodeRange(a,range);
   if(focus){
     const next=[...body.querySelectorAll('button,a,select')].find(el=>el.tagName===focus.tagName&&
       el.dataset.do===focus.dataset.do&&el.dataset.v===focus.dataset.v);
@@ -1014,31 +1018,38 @@ function paintInspector(a){
 }
 function shelfCredits(a){
   const info=detailParts.get(a.id)||{};
-  const cast=info.characters||[],staff=info.subject?.staff||[];
-  const people=staff.length?staff:(info.persons||[]).map(t=>[t.role,t.name]);
+  const cast=info.characters||[],studio=studioLinks(a);
   const rows=[
-    ['原名',a.jp!==a.title?a.jp:a.roman],['首播',a.date],['制作',studioName(a)],
-    ...people.filter(([role])=>role!=='动画制作').slice(0,3),
+    ['原名',a.jp!==a.title?a.jp:a.roman],['首播',a.date],['制作',studio,true],
+    ...staffCredits(info).filter(([role])=>role!=='动画制作').slice(0,3),
     ['配音',cast.map(c=>c.cast).filter(Boolean).slice(0,6).join('、')]
   ];
-  return `<dl>${rows.filter(([,value])=>value).map(([key,value])=>'<div><dt>'+esc(key)+'</dt><dd>'+(key==='制作'?studioLinks(a):esc(value))+'</dd></div>').join('')}</dl>
+  return `<dl>${rows.filter(([,value])=>value).map(([key,value,isStudio])=>'<div><dt>'+esc(key)+'</dt><dd>'+(isStudio?studio:esc(value))+'</dd></div>').join('')}</dl>
     ${/^\d+$/.test(a.id)?'<a href="https://bgm.tv/subject/'+a.id+'" target="_blank" rel="noreferrer">Bangumi 条目 '+icon('external-link',14)+'</a>':''}`;
 }
-function recommendations(a){
-  const related=relatedWorks(a);
+function recommendations(a,related=relatedWorks(a),tags=displayTags(a)){
   // Only fill gaps with items sharing a genre. Never label guesses as sequels.
-  if(related.length>=5)return related.slice(0,5);
-  const tags=displayTags(a);
-  const candidates=all.filter(x=>x!==a&&!related.includes(x)&&choose(x)&&x.tags.some(t=>tags.includes(t)))
-    .map(x=>({item:x,count:x.tags.filter(t=>tags.includes(t)).length}));
-  candidates.sort((a,b)=>b.count-a.count||ranked(a.item,b.item));
-  return related.concat(candidates.slice(0,5-related.length).map(c=>c.item));
+  const limit=5-related.length;
+  if(limit<=0||!tags.length)return related.slice(0,5);
+  const best=[];
+  for(const item of all){
+    if(item===a||related.includes(item))continue;
+    let count=0;
+    for(const tag of item.tags)if(tags.includes(tag))count++;
+    if(!count||!choose(item))continue;
+    // Keep only the few matches that can appear on the shelf.
+    const pos=best.findIndex(x=>count>x.count||count===x.count&&ranked(item,x.item)<0);
+    if(pos<0&&best.length===limit)continue;
+    best.splice(pos<0?best.length:pos,0,{item,count});
+    if(best.length>limit)best.pop();
+  }
+  return related.concat(best.map(x=>x.item));
 }
 function shelfRecommendations(a){
-  const linked=relatedWorks(a),picks=recommendations(a);
+  const linked=relatedWorks(a),tags=displayTags(a),picks=recommendations(a,linked,tags);
   const items=picks.map(x=>`<a href="${detailURL(x)}" data-do="open" data-v="${x.id}">
     <div class="mini">${poster(x,'preview')}</div><b>${esc(x.title)}</b>
-    <span>${linked.includes(x)?'关联作品':esc(x.tags.find(t=>displayTags(a).includes(t)))} · ${x.year}</span>
+    <span>${linked.includes(x)?'关联作品':esc(x.tags.find(t=>tags.includes(t)))} · ${x.year}</span>
   </a>`).join('');
   return `<div class="filmPicks">${items||'<p>暂无关联或同题材作品</p>'+btn('nav','browse','浏览全部番剧','secondary')}</div>`;
 }

@@ -1,7 +1,7 @@
 """Check the optional source tray's server lifetime without a GUI or real downloads."""
 from http.client import HTTPConnection
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import runpy
 import sys
 import unittest
@@ -35,10 +35,12 @@ class TrayTests(unittest.TestCase):
             client.request.side_effect = None
             reply.read.return_value = json.dumps(server.PING).encode()
             self.assertTrue(self.open_existing(41234))
+            self.browser.assert_not_called()
+            self.assertTrue(self.open_existing(41234, open_home=True))
             self.browser.assert_called_once_with('http://127.0.0.1:41234/')
-            self.assertEqual(client.close.call_count, 5)
+            self.assertEqual(client.close.call_count, 6)
 
-    def test_one_listener_until_tray_exits_and_duplicate_opens_browser(self):
+    def test_racing_launch_reuses_one_listener_and_only_opens_browser_on_request(self):
         def while_running(url):
             address = urlsplit(url)
             self.assertEqual(address.hostname, '127.0.0.1')
@@ -53,6 +55,8 @@ class TrayTests(unittest.TestCase):
                 client.close()
             with patch.object(server, 'PORT', address.port):
                 self.serve(lambda _: self.fail('A duplicate tray was started'))
+                self.browser.assert_not_called()
+                self.serve(lambda _: self.fail('A duplicate tray was started'), open_home=True)
             self.browser.assert_called_once_with(url)
             self.covers.close.assert_not_called()
 
@@ -125,7 +129,76 @@ class TrayTests(unittest.TestCase):
             self.assertEqual(api.OpenProcess.return_value.Close.call_count, 3)
 
 
+class DownloadLauncherTests(unittest.TestCase):
+    magnet = 'magnet:?xt=urn:btih:' + 'b' * 40 + '&dn=A+%26+B&tr=udp:%2F%2Ftracker.example.org'
+
+    def test_named_clients_use_installed_exes_and_fixed_arguments(self):
+        import desktop
+
+        qb = r'D:\Program Files\qBittorrent\qbittorrent.exe'
+        thunder = r'E:\Thunder\Program\Thunder.exe'
+
+        class InstalledPath(PureWindowsPath):
+            def is_file(self):
+                return str(self) != r'C:\old\Thunder.exe'
+
+        def registry(key, name=''):
+            if key.endswith(r'App Paths\thunder.exe'):
+                return ['Thunder.exe', r'\\remote\bin\Thunder.exe', r'C:\old\Thunder.exe']
+            if key.endswith(r'thunder\shell\open\command'):
+                return [r'"C:\other.exe" "%1"', f'"{thunder}" "%1" -untrusted']
+            if key == r'SOFTWARE\qBittorrent' and name == 'InstallLocation':
+                return [str(PureWindowsPath(qb).parent)]
+            return []
+
+        with patch.object(desktop.sys, 'platform', 'win32'), patch.object(desktop, 'Path', InstalledPath), \
+                patch.object(desktop, '_registry_strings', registry), patch.object(desktop.subprocess, 'Popen') as run:
+            desktop.open_download_client('qbittorrent', self.magnet)
+            run.assert_called_once_with([qb, self.magnet], cwd=PureWindowsPath(qb).parent)
+            run.reset_mock()
+            desktop.open_download_client('thunder', self.magnet)
+            run.assert_called_once_with([thunder, self.magnet, '-StartType:magnet'], cwd=PureWindowsPath(thunder).parent)
+            run.side_effect = PermissionError()
+            with self.assertRaises(PermissionError):
+                desktop.open_download_client('thunder', self.magnet)
+
+    def test_bad_requests_and_missing_apps_never_launch_another_handler(self):
+        import desktop
+        with patch.object(desktop, '_download_candidates', return_value=[]), \
+                patch.object(desktop.subprocess, 'Popen') as run, patch.object(desktop.os, 'startfile', create=True) as start:
+            for client in ('other', r'C:\Thunder.exe', None, []):
+                with self.assertRaises(ValueError):
+                    desktop.open_download_client(client, self.magnet)
+            for value in ('', None, 'https://example.org/', 'magnet:?xt=bad', self.magnet + ' --extra'):
+                with self.assertRaises(ValueError):
+                    desktop.open_download_client('thunder', value)
+            with self.assertRaises(FileNotFoundError):
+                desktop.open_download_client('qbittorrent', self.magnet)
+            run.assert_not_called()
+            start.assert_not_called()
+
+
 class BrowserLauncherTests(unittest.TestCase):
+    def test_self_test_never_registers_an_icon_or_launches_the_user_browser(self):
+        import windows_tray
+        api,win,gui=Mock(),Mock(),Mock()
+        win.WM_USER,win.WM_CLOSE,win.WM_ENDSESSION=1024,16,22
+        win.LR_LOADFROMFILE,win.LR_DEFAULTSIZE=16,64
+        gui.CreateWindow.return_value=51
+        window=gui.WNDCLASS.return_value
+        def dispatch(hwnd,message,wparam,lparam):
+            window.lpfnWndProc[message](hwnd,message,wparam,lparam)
+        gui.PostMessage.side_effect=dispatch
+        opened=[]
+        with patch.dict(sys.modules,win32api=api,win32con=win,win32gui=gui), \
+                patch('webbrowser.open') as browser:
+            windows_tray.tray('http://127.0.0.1:41234/',open_url=opened.append,check=True)
+        self.assertEqual(opened,['http://127.0.0.1:41234/'])
+        self.assertNotEqual(window.lpszClassName,windows_tray.DESKTOP_TRAY)
+        gui.Shell_NotifyIcon.assert_not_called()
+        browser.assert_not_called()
+        gui.PostQuitMessage.assert_called_once()
+
     def test_chrome_receives_only_the_loopback_url_and_default_browser_is_the_fallback(self):
         import desktop
         url='http://127.0.0.1:42199/'

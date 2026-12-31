@@ -120,6 +120,66 @@ test('a failed batch keeps the selection and unlocks both actions',async()=>{
   assert.equal(run('bulk'),false);
 });
 
+test('other tabs receive a change signal only after a successful write, without personal data',async()=>{
+  const {ctx,run}=await libraryEditor();
+  const signals=[];
+  ctx.messages=signals;
+  run('libraryChannel={postMessage:value=>messages.push(value)}');
+  await ctx.saveProgress('1','2','');
+  assert.deepEqual(signals,['changed']);
+  ctx.fetch=async()=>({ok:false,status:500});
+  await ctx.saveProgress('1','3','');
+  assert.equal(signals.length,1);
+});
+
+test('tab sync defers during an edit or a batch and avoids redrawing unchanged records',async()=>{
+  const {ctx,run,modal}=await libraryEditor();
+  let draws=0,reads=0;
+  const latest={'1':{status:'watch',progress:3}};
+  ctx.fetch=async url=>{
+    assert.equal(url,'/api/library');
+    reads++;
+    return {ok:true,json:()=>structuredClone(latest)};
+  };
+  ctx.render=()=>draws++;
+  modal.open=true;
+  await ctx.requestLibrarySync();
+  assert.equal(reads,0);
+  assert.equal(run('records[1].progress'),1);
+  modal.open=false;
+  run('bulk=true');
+  await ctx.syncLibrary();
+  assert.equal(reads,0);
+  run('bulk=false');
+  await ctx.syncLibrary();
+  assert.equal(run('records[1].progress'),3);
+  assert.equal(run('records[2]'),undefined);
+  await ctx.requestLibrarySync();
+  assert.equal(draws,1);
+  assert.equal(reads,2);
+});
+
+test('a delayed tab refresh cannot replace a newer local save or undo a remote edit',async()=>{
+  const {ctx,run}=await libraryEditor();
+  const old=run('records'),submit=ctx.fetch;
+  let finish;
+  ctx.fetch=(url,params)=>params?submit(url,params):new Promise(resolve=>{finish=resolve});
+  const pending=ctx.requestLibrarySync();
+  await ctx.saveProgress('1','3','');
+  const saved=run('records');
+  ctx.fetch=async()=>({ok:true,json:()=>saved});
+  finish({ok:true,json:()=>old});
+  await pending;
+  assert.equal(run('records[1].progress'),3);
+  assert.equal(run('undo.records[1].progress'),1);
+  const latest={...saved,'1':{...saved['1'],progress:2}};
+  ctx.fetch=async()=>({ok:true,json:()=>latest});
+  ctx.document.querySelector=()=>null;
+  await ctx.requestLibrarySync();
+  assert.equal(run('records[1].progress'),2);
+  assert.equal(run('undo'),null);
+});
+
 test('a conflicting editor preserves the draft and refreshes untouched fields',async()=>{
   const {ctx}=await libraryEditor();
   const original={status:'watch',progress:1,note:'旧笔记',date:'',score:8};
@@ -346,7 +406,7 @@ test('the diary bookmark keeps its title link, original name and illustration on
   assert.match(html,/<h1 [^>]+><a class="titleLink" [^>]*data-v="493016"[^>]*>异国日记<\/a><\/h1>/);
   assert.match(html,/lang="ja"><span>違国日記<\/span>/);
   assert.match(html,/lang="en">Journal with Witch<\/span>\s*<svg [^>]*aria-hidden="true"/);
-  assert.match(html,/剧情<\/span><span>日常<\/span><span>校园/);
+  assert.deepEqual([...html.matchAll(/data-do="browseTag"[^>]*>([^<]+)<\/a>/g)].map(m=>m[1]),['剧情','日常','校园']);
   assert.match(html,/槙生/);
   assert.doesNotMatch(ctx.filmTitle(item,'h2',true)+ctx.filmTitle(item,'h3'),/masthead|diaryNote|Journal with Witch/);
   assert.deepEqual(item.tags,['恋爱','喜剧','剧情','校园','日常']);
@@ -1416,6 +1476,32 @@ test('the shelf and inline actions follow saved progress, including shows withou
   for(const name of ['edit','mark','rate','downloads'])assert.ok(actions.includes('data-do="'+name+'"'),name);
 });
 
+test('live scores leave default order stable until a calendar refresh reindexes a title',async()=>{
+  const first=show('1',{score:6,day:1,related:undefined}),second=show('2',{score:7,day:1});
+  const {ctx,run}=await app([first,second]);
+  ctx.refreshMetadata=()=>{};
+  const ids=()=>Array.from(ctx.list(),a=>a.id);
+  run("page='browse'");
+  assert.deepEqual(ids(),['2','1']);
+  first.score=9;
+  assert.deepEqual(ids(),['2','1']);
+  run("sort='score'");
+  assert.deepEqual(ids(),['1','2']);
+  run("sort='rank'");
+  assert.ok(ctx.applyCalendar([show('1',{day:1,score:8}),show('3',{day:2,score:7.5})]));
+  assert.deepEqual(ids(),['1','3','2']);
+});
+
+test('quarter statistics count finished works by broadcast date and leave empty quarters clickable',async()=>{
+  const titles=[show('1'),show('2'),show('3',{year:2024,q:3}),show('4',{q:1}),show('5',{q:2})];
+  const done={status:'done',date:'2026-01-01',progress:12};
+  const {ctx}=await app(titles,{1:done,2:done,3:done,4:{status:'watch',progress:1},5:{status:'wish',progress:0}});
+  const html=ctx.statistics();
+  const cells=Array.from(html.matchAll(/data-do="heat" data-v="([^"]+)">([^<]+)</g),m=>[m[1],m[2]]);
+  assert.deepEqual(cells,[['2024-0','冬季 0'],['2024-1','春季 0'],['2024-2','夏季 0'],['2024-3','秋季 1'],
+    ['2023-0','冬季 2'],['2023-1','春季 0'],['2023-2','夏季 0'],['2023-3','秋季 0']]);
+});
+
 test('annual picks use only loaded, sufficiently rated titles from the selected year',async()=>{
   const {ctx,run}=await app([
     show('1',{score:7.3,votes:30}),show('2',{score:9.5,votes:29}),show('3',{score:8.1}),
@@ -1467,6 +1553,361 @@ test('studio links match entire credits and co-productions, escape markup and su
   assert.equal(ctx.url(),'/browse');
 });
 
+test('tag-only studio is clickable before opening details and remains in its own filtered results',async()=>{
+  const item=show('664389',{subjectTags:['2026年10月','漫画改','TV','战斗','SILVERLINK.','恋爱','2026','漫改']});
+  const {ctx,run}=await app([item,show('411276',{studio:'silver link.'}),
+    show('517027',{animationStudio:'SILVER LINK.×BLADE'}),
+    show('2',{studio:'Silver Link. Extra'}),show('3',{studio:'st.silver / silver co. ltd.'})]);
+  const link=/href="\/browse\?studio=SILVERLINK\." data-do="browseStudio" data-v="SILVERLINK\."[^>]*>SILVERLINK\.<\/a>/;
+  const detail=ctx.detailView(item),preview=ctx.previewBody(item);
+  assert.match(detail.split('<div class="tags">')[1].split('</div>')[0],link);
+  assert.match(detail.split('<section class="facts">')[1],link);
+  assert.match(preview,link);
+  assert.doesNotMatch(preview,/class="peekTags"[^<]*SILVERLINK/);
+  assert.match(ctx.shelfCredits(item),link);
+  run("section='staff'");
+  assert.match(ctx.detailBlock(item),link);
+  assert.match(ctx.detailBlock(item),/制作公司（标签）/);
+  assert.deepEqual(Array.from(ctx.displayTags(item)),['漫画改','战斗','恋爱','漫改']);
+  assert.deepEqual(item.tags,[]);
+  run("page='browse';browseStudio='ＳＩＬＶＥＲ ＬＩＮＫ．'");
+  assert.deepEqual(Array.from(ctx.list(),a=>a.id).sort(),['411276','517027','664389']);
+  run("browseStudio='BLADE'");
+  assert.deepEqual(Array.from(ctx.list(),a=>a.id),['517027']);
+});
+
+test('each genre is a separate link in the hover card, detail header and wide list',async()=>{
+  const tags=['喜剧','剧情','校园','日常'];
+  const item=show('622288',{title:'FX战士久留美',tags,studio:'パッショーネ'});
+  const {ctx,run}=await app([item]);
+  run("page='browse';expandedCards=true");
+  for(const html of [ctx.previewBody(item),ctx.detailView(item),ctx.card(item)]){
+    assert.deepEqual([...html.matchAll(/data-do="browseTag" data-v="([^"]+)"/g)].map(m=>m[1]),tags);
+    for(const t of tags)assert.ok(html.includes('href="/browse?tag='+encodeURIComponent(t)+'"'));
+    assert.match(html,/data-do="browseStudio" data-v="パッショーネ"/);
+    assert.doesNotMatch(html,/target="_blank"[^>]*>校园/);
+  }
+  assert.match(ctx.card(item),/class="entry"[\s\S]*?<\/a>\s*<div class="cardFacts">[\s\S]*?data-do="browseTag"/);
+  assert.match(ctx.workDetails(item),/href="\/browse\?tag=[^"]+" target="_blank" rel="noopener"[^>]*>校园/);
+  run('bulk=true');
+  assert.doesNotMatch(ctx.card(item),/tagLink|studioLink/);
+  assert.match(ctx.card(item),/<span>校园<\/span>/);
+});
+
+test('Bangumi tag links include titles with catalog genres, combine with other filters, and remain removable',async()=>{
+  const item=show('664389',{subjectTags:['2026年10月','漫画改','战斗','SILVERLINK.','恋爱','漫改']});
+  const {ctx,run}=await app([item,show('622288',{studio:'passione',tags:['校园'],subjectTags:['漫画改','投资']}),
+    show('3',{studio:'SILVER LINK.',tags:['恋爱','校园']}),show('4',{tags:['剧情']})]);
+  ctx.window.scrollTo=ctx.render=ctx.closePopups=ctx.history.pushState=ctx.history.replaceState=()=>{};
+  for(const html of [ctx.previewBody(item),ctx.detailView(item)]){
+    assert.deepEqual([...html.matchAll(/data-do="browseTag" data-v="([^"]+)"/g)].map(m=>m[1]),['漫画改','战斗','恋爱','漫改']);
+    assert.match(html,/data-do="browseStudio" data-v="SILVERLINK\."/);
+  }
+  ctx.navigate('browse','',false,{tags:['漫画改','漫画改','未收录的标签','']});
+  assert.deepEqual(Array.from(ctx.list(),a=>a.id).sort(),['622288','664389']);
+  assert.deepEqual(new URL(ctx.url(),'http://localhost').searchParams.getAll('tag'),['漫画改']);
+  assert.match(ctx.browseHeading(),/data-do="tag" data-v="漫画改" aria-pressed="true"/);
+  assert.match(ctx.browseHeading(),/取消筛选「漫画改」/);
+  assert.doesNotMatch(ctx.browseHeading(),/投资|未收录的标签/);
+  assert.deepEqual(Array.from(run('tagNames')).sort(),['恋爱','校园','剧情'].sort());
+  ctx.navigate('browse','',false,{tags:['漫画改','校园']});
+  assert.deepEqual(Array.from(ctx.list(),a=>a.id),['622288']);
+  ctx.navigate('browse','',false,{tags:['恋爱'],studio:'SILVER LINK.'});
+  assert.deepEqual(Array.from(ctx.list(),a=>a.id).sort(),['3','664389']);
+  run('reset()');
+  assert.doesNotMatch(ctx.browseHeading(),/漫画改/);
+});
+
+test('detailed tags count each work once, intersect with studio, year, status and text, and work offline',async()=>{
+  const titles=[
+    show('1',{title:'回声',tags:['校园'],studio:'Studio',subjectTags:['社团','社团']}),
+    show('2',{title:'回声 二',studio:'Studio',subjectTags:['社团']}),
+    show('3',{title:'回声 三',studio:'Studio',year:2024}),
+    show('4',{title:'回声 四',studio:'Other'}),
+    show('5',{title:'其他',studio:'Studio'}),
+    show('6',{title:'回声 六',studio:'Studio'})
+  ];
+  const {ctx,run}=await app(titles,{'6':{status:'watch'}});
+  const before=ctx.weight(titles[0]);
+  ctx.indexDetailTags({'青春生活':{'社团':['1','3','4','5','6'],'职场':['2']},'兴趣文化':{'乐队':['1']}});
+  assert.equal(ctx.weight(titles[0]),before);
+  assert.deepEqual(Array.from(run('tagNames')),['校园']);
+  assert.deepEqual(Array.from(ctx.displayTags(titles[0])),['校园']);
+  ctx.window.matchMedia=()=>({matches:true});
+  ctx.window.innerWidth=1366;
+  assert.match(ctx.detailTagList(titles[0]),/data-do="browseTag" data-v="乐队"/);
+  assert.doesNotMatch(ctx.detailBlock(titles[0]),/data-do="browseTag" data-v="乐队"/);
+  run("page='browse';query='回声';browseStudio='Studio';browseYear='2023';status='none';selectedTags=['校园']");
+  assert.match(ctx.browseHeading(),/title="浏览 3 个标签">详细标签<svg/);
+  const pool=ctx.filteredTitles([]);
+  const preview=ctx.previewTagsForSelection(pool,['社团']);
+  assert.equal(preview.total,2);
+  assert.deepEqual(Object.fromEntries(preview.counts),{'乐队':1,'社团':2,'职场':1});
+  assert.equal(ctx.previewTagsForSelection(pool,['校园','社团','乐队']).total,1);
+  assert.equal(ctx.previewTagsForSelection(pool,['乐队','职场']).total,0);
+  assert.deepEqual(Array.from(run('selectedTags')),['校园']);
+  run("selectedTags=browseTags(['社团','乐队','乐队','不存在'])");
+  assert.deepEqual(Array.from(ctx.list(),a=>a.id),['1']);
+  assert.deepEqual(new URL(ctx.url(),'http://localhost').searchParams.getAll('tag'),['社团','乐队']);
+  assert.match(ctx.browseHeading(),/取消筛选「乐队」/);
+  run("detailParts.set('1',{subject:{tags:['新标签']}})");
+  assert.equal(ctx.hasTag(titles[0],'乐队'),true);
+  assert.equal(ctx.hasTag(titles[0],'新标签'),true);
+});
+
+test('popular tags use distinct Bangumi titles, cap the list and fall back to local matches',async()=>{
+  const titles=[show('1',{tags:['校园']}),show('2',{tags:['校园']}),show('3',{tags:['校园']})];
+  const {ctx}=await app(titles);
+  const rest=Array.from({length:22},(_,i)=>'题材'+i);
+  ctx.indexDetailTags({
+    '类型':{'校园':[],'音乐':['1','2'],'日常':['1'],...Object.fromEntries(rest.map(t=>[t,['1']]))},
+    _bangumi:{'1':['日常','日常','日常','音乐',...rest],'2':['音乐']}
+  });
+  const hot=Array.from(ctx.popularTags(titles));
+  assert.deepEqual(hot,['音乐','日常',...rest.slice(0,18)]);
+  assert.deepEqual(Array.from(ctx.popularTags([titles[2]])),['校园']);
+  assert.deepEqual(Array.from(ctx.popularTags([])),[]);
+  assert.deepEqual(Array.from(ctx.searchTags('题材21')),['题材21']);
+});
+
+test('search across categories normalizes aliases, avoids duplicates and finds whole groups',async()=>{
+  const {ctx,run}=await app([]);
+  ctx.indexDetailTags({'原作来源':{'漫画改':[],'原创':[]},'改编细分':{'视觉小说改':[],'网漫改':[]},
+    '类型':{'治愈':[],'BL':[]},_aliases:{'漫改':'漫画改','GAL改':'视觉小说改','治愈系':'治愈'}});
+  const normalize=run('tagTerm');
+  const search=term=>Array.from(ctx.searchTags(normalize(term)));
+  assert.deepEqual(search('漫改'),['漫画改','网漫改']);
+  assert.deepEqual(search('  ｇＡｌ改 '),['视觉小说改']);
+  assert.deepEqual(search('原作来源'),['漫画改','原创']);
+  assert.deepEqual(search('治愈'),['治愈']);
+  assert.deepEqual(search('bl'),['BL']);
+  assert.deepEqual(search('未收录'),[]);
+});
+
+test('desktop details keep all topic links in one expandable list and production credits separate',async()=>{
+  const item=show('1',{title:'异国日记',tags:['恋爱','剧情','日常'],studio:'朱夏',subjectTags:['漫改','日常','朱夏']});
+  const {ctx}=await app([item]);
+  ctx.window.matchMedia=()=>({matches:true});
+  ctx.window.innerWidth=1440;
+  ctx.indexDetailTags({'原作来源':{'漫画改':['1']},'基础题材':{'日常':[],'治愈':['1']},'青春生活':{'家庭':['1'],'育儿':['1']},
+    _aliases:{'漫改':'漫画改'},_bangumi:{'1':['漫画改','日常','治愈']}});
+  const details=ctx.detailView(item),tags=ctx.detailTagList(item);
+  assert.equal(details.split('aria-label="作品标签"').length,2);
+  assert.doesNotMatch(ctx.detailBlock(item),/subjectDetails|browseTag/);
+  assert.doesNotMatch(tags,/朱夏|browseStudio/);
+  assert.match(details.split('<section class="facts">')[1],/data-do="browseStudio" data-v="朱夏"/);
+  const names=html=>[...html.matchAll(/data-do="browseTag" data-v="([^"]+)"/g)].map(m=>m[1]);
+  assert.deepEqual(names(tags.split('<div id="extraTitleTags" hidden>')[0]),['漫画改','日常','治愈']);
+  assert.deepEqual(names(tags),['漫画改','日常','治愈','恋爱','剧情','家庭','育儿']);
+  assert.match(tags,/aria-expanded="false" aria-controls="extraTitleTags"/);
+  assert.match(tags,/全部 7 个标签/);
+  const opened=ctx.detailView(item,true);
+  assert.match(opened,/aria-expanded="true" aria-controls="extraTitleTags"/);
+  assert.doesNotMatch(opened,/id="extraTitleTags" hidden/);
+  assert.doesNotMatch(ctx.detailTagList(show('2',{tags:['校园','日常']})),/moreTitleTags|extraTitleTags/);
+  assert.doesNotMatch(ctx.detailTagList(show('3')),/<a |<button/);
+});
+
+test('desktop Bangumi categories switch independently, count alternatives and keep all other filters',async()=>{
+  const titles=[show('1',{tags:['校园'],subjectTags:['漫改','原创']}),
+    show('2',{tags:['校园']}),show('3',{tags:['校园']}),show('4',{tags:['音乐']})];
+  const {ctx,run}=await app(titles);
+  ctx.window.matchMedia=()=>({matches:true});
+  ctx.window.innerWidth=1706;
+  ctx.indexDetailTags({
+    '原作来源':{'漫画改':['1','3'],'原创':['2','4']},'受众':{'少年向':['1','2'],'少女向':['3','4']},
+    '基础题材':{'校园':[],'音乐':[]},'风格氛围':{'催泪':['1','4']},
+    _aliases:{'漫改':'漫画改'},_bangumi:{'1':['漫画改','催泪','校园']}
+  });
+  assert.deepEqual(Array.from(ctx.titleTags(titles[0])),['漫画改','催泪','校园']);
+  assert.deepEqual(Array.from(ctx.displayTags(titles[0])),['校园']);
+  assert.equal(ctx.hasTag(titles[0],'原创'),false);
+  const tags=ctx.browseTags(['漫改','漫画改','校园','少年向']);
+  assert.deepEqual(Array.from(tags),['漫画改','校园','少年向']);
+  const preview=ctx.previewTagsForSelection(titles,tags);
+  assert.equal(preview.total,1);
+  assert.deepEqual(Object.fromEntries(preview.counts),{'漫画改':1,'原创':1,'少年向':1,'少女向':1,'校园':1,'催泪':1});
+  const next=ctx.changeTags(tags,'原创');
+  assert.deepEqual(Array.from(ctx.filteredTitles(next),a=>a.id),['2']);
+  assert.deepEqual(Array.from(ctx.changeTags(next,'漫画改')),Array.from(tags));
+  assert.deepEqual(Array.from(ctx.changeTags(next,'','tag')),['原创','少年向']);
+  assert.deepEqual(Array.from(ctx.changeTags(next,'','sourceTag')),['校园','少年向']);
+  assert.deepEqual(Array.from(ctx.changeTags(next,'','audienceTag')),['原创','校园']);
+  run("page='browse';selectedTags=browseTags(['漫改','校园','少年向'])");
+  const html=ctx.browseHeading();
+  assert.match(html,/data-do="sourceTag" data-v="漫画改" aria-pressed="true"/);
+  assert.match(html,/data-do="audienceTag" data-v="少年向" aria-pressed="true"/);
+  assert.doesNotMatch(html,/class="extraTags"|详细标签<small>/);
+  assert.deepEqual(new URL(ctx.url(),'http://localhost').searchParams.getAll('tag'),Array.from(tags));
+  ctx.window.matchMedia=()=>({matches:false});
+  assert.deepEqual(Array.from(ctx.titleTags(titles[0])),['校园']);
+  assert.doesNotMatch(ctx.browseHeading(),/data-do="(?:source|audience)Tag"/);
+  assert.match(ctx.browseHeading(),/class="extraTags"/);
+});
+
+test('a clickable cached tag always leads back to its title, including on a live metadata update',async()=>{
+  const titles=[show('1',{subjectTags:['游戏改','漫改','校园','治愈系']}),show('2',{subjectTags:['轻改']})];
+  const {ctx,run}=await app(titles);
+  ctx.window.matchMedia=()=>({matches:true});
+  ctx.window.innerWidth=1440;
+  ctx.indexDetailTags({'原作来源':{'漫画改':['1'],'游戏改':[],'小说改':['2'],'轻小说改':[]},
+    '基础题材':{'治愈':[]},_aliases:{'漫改':'漫画改','轻改':'轻小说改','治愈系':'治愈'}});
+  assert.deepEqual(Array.from(ctx.displayTags(titles[0])),['漫改','校园','治愈系']);
+  assert.deepEqual(Array.from(ctx.titleTags(titles[0])),['漫画改','校园','治愈']);
+  assert.equal(ctx.hasTag(titles[0],'游戏改'),false);
+  assert.equal(ctx.hasTag(titles[1],'轻小说改'),true);
+  for(const a of titles)for(const t of ctx.titleTags(a))assert.ok(ctx.hasTag(a,t),t);
+  run("detailParts.set('1',{subject:{tags:['科幻','游戏改']}})");
+  assert.equal(ctx.hasTag(titles[0],'校园'),false);
+  assert.equal(ctx.hasTag(titles[0],'科幻'),true);
+  assert.doesNotMatch(ctx.detailView(titles[0]),/data-v="游戏改"/);
+});
+
+test('a missing or malformed tag index leaves the regular catalogue usable',async()=>{
+  const {ctx,run}=await app([show('1',{tags:['科幻']})]);
+  for(const data of [undefined,[],{broken:{'无效':null}}])ctx.indexDetailTags(data);
+  run("page='browse';selectedTags=['科幻']");
+  assert.doesNotMatch(ctx.browseHeading(),/class="moreTags"/);
+  assert.equal(ctx.list().length,1);
+});
+
+test('the download dialog pauses unfinished covers and resumes pending work without overwriting new sources',async()=>{
+  const {ctx,run}=await app([]);
+  function cover(src,complete=false){
+    return {src,complete,dataset:{},getAttribute(){return this.src},
+      hasAttribute(){return !!this.src},removeAttribute(){delete this.src}};
+  }
+  const images=[cover('/cover/1?bgm=1'),cover('/original/2?cached=1'),cover('/thumb/3',true),cover('/art/4.jpg')];
+  const jobs=[];
+  run('main').querySelectorAll=selector=>selector.includes('paused-src')?images.filter(i=>i.dataset.pausedSrc):
+    selector.includes('pending-src')?[]:images;
+  ctx.watchCardImages=ctx.upgradeLandscapes=()=>{};
+  ctx.loadInfo=a=>jobs.push(a.id);
+  ctx.pauseCardLoading();
+  run("queue.set('1',{id:'1'});nextInfo()");
+  assert.deepEqual(jobs,[]);
+  assert.deepEqual(images.map(im=>im.src),[undefined,undefined,'/thumb/3','/art/4.jpg']);
+  images[1].src='/thumb/2';
+  ctx.resumeCardLoading();
+  assert.deepEqual(jobs,['1']);
+  assert.deepEqual(images.map(im=>im.src),['/cover/1?bgm=1','/thumb/2','/thumb/3','/art/4.jpg']);
+  assert.ok(images.every(im=>!im.dataset.pausedSrc));
+});
+
+test('a newly loaded tag escapes markup, round trips punctuation and never becomes a status label',async()=>{
+  const item=show('1'),tag='A & B+"<tag>" # /';
+  const {ctx,run}=await app([item]);
+  run("detailParts.set('1',{subject:{tags:[]}})").get('1').subject.tags=[tag,tag,'watch','  '];
+  const html=ctx.previewBody(item);
+  assert.equal((html.match(/data-do="browseTag"/g)||[]).length,2);
+  assert.match(html,/A &amp; B\+&quot;&lt;tag&gt;&quot;/);
+  assert.doesNotMatch(html,/<tag>/);
+  const url=new URL(html.match(/href="(\/browse\?tag=[^"]+)"/)[1],'http://localhost');
+  assert.equal(url.searchParams.get('tag'),tag);
+  assert.deepEqual(Array.from(ctx.browseTags([tag,'watch'])),[tag,'watch']);
+  run("page='browse';selectedTags=browseTags(subjectTags(all[0]))");
+  assert.equal(ctx.list().length,1);
+  assert.match(ctx.browseHeading(),/data-v="watch" aria-pressed="true">watch<\/button>/);
+  assert.doesNotMatch(ctx.browseHeading(),/<tag>/);
+});
+
+test('joint credits link independently, preserving original source roles and company punctuation',async()=>{
+  const item=show('1',{studio:'madhouse inc. / production i.g., inc.'});
+  const {ctx,run}=await app([item,show('2',{studio:'production i.g'}),show('3',{studio:'MADHOUSE'})]);
+  run(`detailParts.set('1',{subject:{staff:[['动画制作','MADHOUSE×Production I.G'],['制作','电影制作委员会']]}})`);
+  for(const html of [ctx.detailBlock(item),ctx.shelfCredits(item)]){
+    assert.equal((html.match(/data-do="browseStudio"/g)||[]).length,2);
+    assert.match(html,/data-v="MADHOUSE"/);
+    assert.match(html,/data-v="Production I.G"/);
+    assert.match(html,/电影制作委员会/);
+  }
+  run(`detailParts.set('1',{persons:[{role:'动画制作',name:'MADHOUSE'},{role:'动画制作',name:'Production I.G'}]})`);
+  assert.equal((ctx.detailBlock(item).match(/data-do="browseStudio"/g)||[]).length,2);
+  for(const separator of ['／','/','×','、','・']){
+    assert.equal(ctx.creditParts('MADHOUSE'+separator+'Production I.G').size,2);
+  }
+  for(const name of ['3×Cube','A・C・G・T','A & B','Production +h.','GAINAX（Death / Rebirth）']){
+    assert.deepEqual(Array.from(ctx.creditParts(name).values()),[name]);
+  }
+});
+
+test('only whole known company tags fill missing credits, including aliases and late metadata',async()=>{
+  const item=show('1'),other=show('2',{studio:'dōga kōbō / doga kobo'});
+  const {ctx,run}=await app([item,other,show('3',{animationStudio:'動画工房'}),show('4',{studio:'萌 / N/A'})]);
+  run(`detailParts.set('1',{subject:{staff:[['制作','委员会']],tags:['萌','TV','动画工房作品','未知公司','2023']}})`);
+  assert.equal(ctx.studios(item).size,0);
+  run(`detailParts.get('1').subject.tags.push('动画工房');page='browse';browseStudio='動画工房'`);
+  assert.deepEqual(Array.from(ctx.list(),a=>a.id).sort(),['1','2','3']);
+  assert.equal(ctx.studios(other).size,1);
+  run(`detailParts.get('1').subject.staff.push(['动画制作','Studio A'])`);
+  assert.equal(ctx.studioName(item),'Studio A');
+  assert.deepEqual(Array.from(ctx.list(),a=>a.id).sort(),['2','3']);
+  assert.match(ctx.detailBlock(item),/data-v="Studio A"/);
+});
+
+test('late tags and a studio join an active hover preview without replacing existing links',async()=>{
+  const item=show('1');
+  const {ctx,run}=await app([item,show('2',{studio:'Studio KAI'})]);
+  const preview=run('preview');
+  let added='';
+  Object.assign(preview,{hidden:false,dataset:{id:'1'},matches:()=>true,
+    querySelector:s=>s==='.peekContent'?{insertAdjacentHTML:(_,html)=>added+=html}:added});
+  ctx.positionPreview=()=>{};
+  run(`previewEntry={isConnected:true,dataset:{v:'1'}};detailParts.set('1',{subject:{tags:['StudioKAI','漫画改']}})`);
+  ctx.refreshPreview(item);
+  ctx.refreshPreview(item);
+  assert.equal((added.match(/data-do="browseStudio"/g)||[]).length,1);
+  assert.match(added,/data-v="StudioKAI"/);
+  assert.equal((added.match(/data-do="browseTag"/g)||[]).length,1);
+  assert.match(added,/data-v="漫画改"/);
+});
+
+test('wide cards keep company links outside the main link and batch selection, editors retain drafts',async()=>{
+  const item=show('1',{studio:'DONGWOO A&E'});
+  const {ctx,run}=await app([item]);
+  run("page='browse';expandedCards=true");
+  assert.match(ctx.card(item),/class="entry"[\s\S]*?<\/a>\s*<div class="cardFacts">[\s\S]*?data-do="browseStudio"/);
+  assert.match(ctx.workDetails(item),/href="\/browse\?studio=DONGWOO%20A%26E" target="_blank" rel="noopener"/);
+  run('bulk=true');
+  assert.doesNotMatch(ctx.card(item),/studioLink/);
+  assert.match(ctx.card(item),/DONGWOO A&amp;E/);
+});
+
+test('a metadata response mid-click cannot replace the pressed link before the native click',async()=>{
+  const item=show('622288',{tags:['校园'],studio:'パッショーネ'});
+  const {ctx,run,events}=await app([item]);
+  const changes=[],timers=[];
+  Object.assign(run('preview'),{contains:()=>false,dataset:{}});
+  ctx.clearTimeout=()=>{};
+  ctx.setTimeout=fn=>timers.push(fn);
+  ctx.paintDetails=()=>changes.push('detail');
+  ctx.paintMetadata=()=>changes.push('card');
+  events.pointerdown.forEach(fn=>fn({isPrimary:true,target:{closest:()=>true}}));
+  ctx.refreshMetadata(item,item.pic);
+  ctx.repaintDetails(item,'subject');
+  assert.deepEqual(changes,[]);
+  ctx.finishLinkPress();
+  changes.push('click');
+  timers.forEach(fn=>fn());
+  assert.deepEqual(changes,['click','card','detail']);
+  ctx.repaintDetails(item,'persons');
+  assert.equal(changes.length,4);
+});
+
+test('keyboard focus stays on the same tag or company occurrence after a delayed update',async()=>{
+  const {ctx}=await app();
+  const href='/browse?studio=SILVERLINK.';
+  const link={href,matches:()=>true,isConnected:true};
+  const focused=[];
+  ctx.document.links=[{href},link];
+  ctx.document.activeElement=link;
+  ctx.updateMetadataLinks(()=>{
+    link.isConnected=false;
+    ctx.document.links=['title','credits'].map(name=>({href,focus:opts=>focused.push([name,opts.preventScroll])}));
+  });
+  assert.deepEqual(focused,[['credits',true]]);
+});
+
 test('recommendations deduplicate official links, prefer them and distinguish genre matches',async()=>{
   const item=show('1',{tags:['冒险','奇幻'],related:['1','2','99']});
   const {ctx,run}=await app([item,show('2',{tags:['奇幻']}),show('3',{tags:['冒险','奇幻']}),show('4',{tags:['运动']})]);
@@ -1477,6 +1918,18 @@ test('recommendations deduplicate official links, prefer them and distinguish ge
   assert.match(labels['2'],/关联作品/);
   assert.match(labels['3'],/冒险|奇幻/);
   assert.doesNotMatch(labels['3'],/关联作品/);
+});
+
+test('the five recommendation slots retain official links and the best later matches including ties',async()=>{
+  const a=show('1',{tags:['奇幻','冒险'],related:['2','3']});
+  const titles=[a,show('2'),show('3'),show('4',{tags:['日常']}),show('5',{tags:['奇幻'],score:9})];
+  for(const id of ['9','8','7','6'])titles.push(show(id,{tags:['奇幻','冒险'],score:6}));
+  titles.push(show('10',{tags:['奇幻','冒险'],score:8}));
+  const {ctx,run}=await app(titles);
+  const ids=()=>Array.from(ctx.recommendations(a),item=>item.id);
+  assert.deepEqual(ids(),['2','3','10','6','7']);
+  run("detailParts.set('1',{subjects:['5','7','8','3','2','4']})");
+  assert.deepEqual(ids(),['5','7','8','3','2']);
 });
 
 test('the amber default and all previous palettes restore the selected color',async()=>{
@@ -1543,6 +1996,24 @@ test('IME commits are searched once even when the final input is still composing
   input.value='航海王';inputEvents.keydown({key:'Enter'});
   input.value='';inputEvents.input({});
   assert.deepEqual(renders,['海贼王','航海王','']);
+});
+
+test('search in the current catalogue supersedes a pending route without dropping its filters',async()=>{
+  const {ctx,run,input,inputEvents}=await app();
+  run("page='browse';selectedTags=['奇幻']");
+  let pending;
+  ctx.window.uiMotion={page(draw,animate){
+    pending=animate?draw:null;
+    if(!animate)draw();
+  }};
+  ctx.render=ctx.window.scrollTo=()=>{};
+  ctx.navigate('atlas');
+  assert.equal(typeof pending,'function');
+  input.value='葬送';inputEvents.input({});
+  assert.equal(pending,null);
+  assert.equal(run('page'),'browse');
+  assert.equal(run('query'),'葬送');
+  assert.deepEqual(Array.from(run('selectedTags')),['奇幻']);
 });
 
 test('the first route can neither erase a pending IME selection nor show false zero results',async()=>{
@@ -1625,6 +2096,25 @@ test('catalog search combines an alias with every selected tag and preserves bot
   assert.equal(params.get('q'),'alias');
 });
 
+test('the editor keeps the visible quick mark thumbnail while the larger cover loads',async()=>{
+  const item=show('17',{fetched:true});
+  const {ctx}=await app([item]);
+  const image={naturalWidth:180,dataset:{cover:'17'},getAttribute:()=>'/thumb/17'};
+  ctx.window.open=true;
+  ctx.window.querySelector=()=>image;
+  ctx.document.querySelector=()=>({
+    elements:{date:{parentElement:{classList:{toggle(){}}}}},querySelector:()=>({})
+  });
+  ctx.syncProgress=()=>{};
+  let body;
+  ctx.popup=(_,html)=>{body=html};
+  ctx.editRecord(item);
+  assert.match(body,/class="coverPreview" src="\/thumb\/17"[^>]*><img src="\/cover\/17\?bgm=1"/);
+  image.dataset.cover='18';
+  ctx.editRecord(item);
+  assert.doesNotMatch(body,/class="coverPreview"/);
+});
+
 test('the editor restores status, ten-point rating, date and escaped notes without changing the saved record',async()=>{
   const item=show('17',{eps:24});
   const {ctx}=await app([item]);
@@ -1641,6 +2131,30 @@ test('the editor restores status, ten-point rating, date and escaped notes witho
   assert.match(blank,/name="status" value="wish" checked/);
   assert.doesNotMatch(blank,/name="score"[^>]+checked/);
   assert.match(blank,/未评分/);
+});
+
+test('typing or stepping through episodes starts a new watch and completes the last episode',async()=>{
+  const item=show('71',{eps:12}),ongoing=show('72',{eps:0});
+  const {ctx}=await app([item,ongoing]);
+  ctx.document.querySelector=()=>({classList:{toggle(){}},style:{setProperty(){}}});
+  const status={value:'wish'},progress={value:'0'};
+  const form={dataset:{id:item.id},elements:{status,progress}};
+  for(const [value,expected] of [['0','wish'],['4','watch'],['12','done'],['11','watch'],['0','watch']]){
+    progress.value=value;
+    ctx.editProgress(form);
+    assert.equal(status.value,expected);
+    assert.equal(+progress.value,+value);
+  }
+  // A deliberate state choice after the edit takes precedence.
+  progress.value='4';
+  status.value='wish';
+  ctx.syncProgress(form,item,true);
+  assert.equal(status.value,'wish');
+  assert.equal(+progress.value,4);
+  form.dataset.id=ongoing.id;
+  ctx.editProgress(form);
+  assert.equal(status.value,'watch');
+  assert.equal(+progress.value,4);
 });
 
 test('editor progress fills a known total, permits corrections, and leaves unknown totals editable',async()=>{

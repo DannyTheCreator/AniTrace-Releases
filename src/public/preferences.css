@@ -170,7 +170,7 @@
 }
 .titlePoster:hover .zoomLabel{background:#101218ed}
 @media(hover:hover) and (pointer:fine){
-  .titlePoster .zoomLabel{opacity:0;transition:opacity .16s}
+  .titlePoster .zoomLabel{opacity:0;transition:opacity var(--motion-quick) var(--ease-enter)}
   .titlePoster:is(:hover,:focus-visible) .zoomLabel{opacity:1}
 }
 .artDialog{width:fit-content;max-width:min(94vw,1500px);padding:14px;overflow:hidden;flex-direction:column}

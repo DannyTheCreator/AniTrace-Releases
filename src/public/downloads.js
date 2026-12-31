@@ -40,7 +40,11 @@ function downloads(a){
     </div>
     <div id="sourceStatus" role="status"></div>
     <div id="releaseList" tabindex="0" role="region" aria-label="资源列表"></div>
-    <div class="releaseFooter"><span id="releaseCount" role="status"></span><span>请核对季数和字幕。下载会打开本机磁力下载器，仅获取有权使用的内容。</span></div>`,'wide downloadDialog',resourceModal,subject);
+    <div class="releaseFooter"><span id="releaseCount" role="status"></span><span>请核对季数和字幕，仅获取有权使用的内容。</span></div>`,'wide downloadDialog',resourceModal,subject);
+  $('#releaseList').onscroll=event=>{
+    const choice=releaseView?.choice;
+    if(choice&&choice.scrollTop!==event.target.scrollTop)choice.menu.hidePopover();
+  };
   $('#needle').oninput=$('#resolution').onchange=$('#subtitle').onchange=resetReleases;
   $('#custom').onkeydown=e=>{
     if(e.key==='Enter'&&!e.isComposing){e.preventDefault();searchReleases(a,e.target.value.trim())}
@@ -49,12 +53,14 @@ function downloads(a){
       e.preventDefault();e.stopPropagation();resourceModal.close();
     }
   };
+  if(!matchMedia('(pointer: coarse) and (hover: none)').matches)pauseCardLoading();
   searchReleases(a,'','all');
 }
 resourceModal.addEventListener('close',()=>{
   if(resourceModal.open)return;
   releaseView?.controller.abort();
   releaseView=null;
+  resumeCardLoading();
   afterDialogClose(resourceModal,()=>resourceModal.replaceChildren());
 });
 
@@ -62,6 +68,7 @@ function searchReleases(a,query,site=releaseView.site){
   releaseView?.controller.abort();
   if(query===a.title)query='';
   const view={a,query,site,groups:{},errors:{},pending:new Set(Object.keys(sites)),
+    choose:'showPopover' in resourceModal&&!matchMedia('(pointer: coarse) and (hover: none)').matches,
     limit:batchSize,shown:[],controller:new AbortController()};
   releaseView=view;
   const term=query||a.title;
@@ -105,6 +112,7 @@ function releaseTags(title){
   if(/[双雙][语語]|[简簡繁中]日|日[简簡繁中]/.test(title))tags.push('双语');
   return tags;
 }
+const releaseKey=row=>row.magnet.split('&')[0].toLowerCase();
 function releaseRows(v,{filter='',quality='',sub=''}={}){
   const groups={...v.groups},errors={...v.errors};
   // An empty RSS response is authoritative. Never label an in-flight direct query as a mirror.
@@ -116,11 +124,12 @@ function releaseRows(v,{filter='',quality='',sub=''}={}){
     }
   }
   const mirrored=!!v.dmhyMirrorReason||groups.dmhy?.[0]?.mirror==='garden';
-  const merged=new Map(),allHashes=new Set();
+  const merged=new Map(),torrents=new Map();
   for(const site of Object.keys(sites)){
     for(const r of groups[site]||[]){
-      const hash=r.magnet.split('&')[0].toLowerCase();
-      allHashes.add(hash);
+      const hash=releaseKey(r);
+      // A matching feed can supply a seed file even on a magnet-only source tab.
+      if(!torrents.get(hash))torrents.set(hash,r.torrent||'');
       if(v.site!=='all'&&v.site!==site)continue;
       const entry=merged.get(hash);
       if(!entry){
@@ -136,6 +145,7 @@ function releaseRows(v,{filter='',quality='',sub=''}={}){
       if(!entry.magnet.includes('&tr=')&&r.magnet.includes('&tr='))entry.magnet=r.magnet;
     }
   }
+  for(const [hash,row] of merged)row.torrent||=torrents.get(hash);
   const normalized=s=>s.normalize('NFKC').toLowerCase();
   const words=normalized(filter.trim()).split(/\s+/).filter(Boolean);
   const rows=[...merged.values()].filter(r=>{
@@ -143,18 +153,109 @@ function releaseRows(v,{filter='',quality='',sub=''}={}){
     const haystack=normalized(r.keywords.join(' '));
     return words.every(word=>haystack.includes(word));
   }).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
-  return {groups,errors,mirrored,rows,total:allHashes.size,filtering:!!(quality||sub||words.length)};
+  return {groups,errors,mirrored,rows,total:torrents.size,filtering:!!(quality||sub||words.length)};
 }
 
-function releaseItem(r,i,mirrored){
+function releaseItem(r,i,mirrored,choose){
   const names=r.sources.map(s=>s==='dmhy'&&mirrored?'动漫花园（镜像）':sites[s]);
   const tags=r.tags.map(tag=>'<b>'+tag+'</b>').join('');
   const meta=[r.size,r.date,r.group&&!r.title.includes(r.group)?r.group:''].filter(Boolean).join(' · ');
+  const trigger=choose?`<button type="button" class="get" data-index="${i}" popovertarget="download-${i}">${icon('download',15)}<span aria-live="polite">下载</span>${icon('chevron-down',13)}</button>
+    <div id="download-${i}" class="downloadMenu" popover role="group" aria-label="选择下载方式"></div>`:
+    `<a class="get" href="${esc(r.magnet)}">${icon('download',15)}下载</a>`;
   return `<article class="release"><div class="releaseInfo"><strong>${esc(r.title)}</strong>
     <div class="releaseMeta">${tags}<span>${esc(meta)}</span><small>${names.join(' / ')}</small></div></div>
-    <div class="releaseActions">${btn('copy',i,'复制磁力','plain')}
-      <a class="get" href="${esc(r.magnet)}">${icon('download',15)}下载</a></div></article>`;
+    <div class="releaseActions">${btn('copy',i,'复制磁力','plain')}${trigger}</div></article>`;
 }
+
+const downloadClients={thunder:'迅雷',qbittorrent:'qBittorrent'};
+function torrentOption(url){
+  const label=icon('download',16)+'浏览器下载';
+  if(!/^https:\/\/(?:mikanani\.me\/Download\/(?:[0-9]{8}\/)?[a-f0-9]{40}|nyaa\.si\/download\/[0-9]+)\.torrent$/i.test(url)){
+    return `<button type="button" disabled>${label}<small>未提供种子</small></button>`;
+  }
+  return `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" download>${label}<small>.torrent 种子</small></a>`;
+}
+function downloadOptions(row){
+  return `${torrentOption(row.torrent)}
+    <button type="button" data-client="thunder">${icon('cloud-download',16)}${downloadClients.thunder}</button>
+    <button type="button" data-client="qbittorrent"><b aria-hidden="true">qb</b>${downloadClients.qbittorrent}</button>
+    <a class="defaultClient" href="${esc(row.magnet)}">${icon('external-link',16)}系统默认应用</a>
+    <div role="status"></div>`;
+}
+// A late feed can reorder or replace every button. Track the transfer by info hash.
+const deliveries=new Map();
+function showDeliveries(){
+  if(!releaseView?.choose)return;
+  for(const button of resourceModal.querySelectorAll('.get[data-index]')){
+    const current=deliveries.get(releaseKey(releaseView.shown[button.dataset.index]));
+    const label=button.querySelector('span');
+    const text=!current?'下载':current.sent?'已发送':'发送中';
+    if(label.textContent!==text)label.textContent=text;
+  }
+}
+async function launchDownload({menu,row},client){
+  if(menu.hasAttribute('aria-busy'))return;
+  const name=downloadClients[client],status=menu.querySelector('[role=status]');
+  const key=releaseKey(row),previous=deliveries.get(key);
+  if(previous&&(!previous.sent||previous.client===client)){
+    status.textContent=previous.sent?'已发送至'+name+'，请在客户端确认。':'正在发送至'+downloadClients[previous.client]+'…';
+    status.className='deliveryNote';
+    return;
+  }
+  const delivery={client,sent:false};
+  deliveries.set(key,delivery);
+  showDeliveries();
+  status.className='';
+  menu.setAttribute('aria-busy','true');
+  status.textContent='正在打开'+name+'…';
+  try{
+    const response=await fetch('/api/download',{method:'POST',priority:'high',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({client,magnet:row.magnet})});
+    const result=await response.json();
+    if(!response.ok||!result.opened){
+      status.textContent=result.missing?'未找到'+name+'，请确认已安装或复制磁力链接。':
+        response.status===403?'请重启放課後并刷新页面后再试。':'无法打开'+name+'，请尝试复制磁力链接。';
+      return;
+    }
+    delivery.sent=true;
+    if(status.isConnected)menu.hidePopover();
+    setTimeout(()=>{
+      if(deliveries.get(key)!==delivery)return;
+      deliveries.delete(key);
+      showDeliveries();
+    },2200);
+  }catch{
+    status.textContent='无法连接放課後，请检查本地服务。';
+  }finally{
+    if(!delivery.sent)deliveries.delete(key);
+    showDeliveries();
+    if(status.isConnected)menu.removeAttribute('aria-busy');
+  }
+}
+resourceModal.addEventListener('click',event=>{
+  const view=releaseView,trigger=event.target.closest('.get[popovertarget]');
+  if(!view)return;
+  if(trigger){
+    const menu=trigger.popoverTargetElement,row=view.shown[trigger.dataset.index];
+    if(menu.matches(':popover-open'))return;
+    menu.innerHTML=downloadOptions(row);
+    menu.removeAttribute('aria-busy');
+    const choice={menu,row,scrollTop:$('#releaseList').scrollTop};
+    view.choice=choice;
+    menu.ontoggle=()=>{
+      if(menu.matches(':popover-open')||view.choice!==choice)return;
+      view.choice=null;
+      if(view.deferred){view.deferred=false;paintReleases(view)}
+    };
+    return;
+  }
+  const menu=event.target.closest('.downloadMenu');
+  if(!menu||menu!==view.choice?.menu)return;
+  if(event.target.closest('a'))menu.hidePopover();
+  const option=event.target.closest('[data-client]');
+  if(option)launchDownload(view.choice,option.dataset.client);
+});
 function sourceNote(site,v,{groups,errors,mirrored}){
   const all=site==='all',error=errors[site],mirror=site==='dmhy'&&mirrored;
   const waiting=all?v.pending.size:v.pending.has(site);
@@ -200,6 +301,14 @@ function paintReleases(v){
     filter:$('#needle').value,quality:$('#resolution').value,sub:$('#subtitle').value
   });
   const {groups,errors,mirrored,rows,total,filtering}=result;
+  // A late source must not move the selected item or change the target mid-click.
+  if(v.choice?.menu.matches(':popover-open')){
+    const {row,menu}=v.choice,key=releaseKey(row);
+    const match=rows.find(item=>releaseKey(item)===key);
+    if(match?.torrent&&menu.firstElementChild.disabled)menu.firstElementChild.outerHTML=torrentOption(match.torrent);
+    v.deferred=true;
+    return;
+  }
   const relevant=k=>v.site==='all'||k===v.site;
   const waiting=[...v.pending].filter(relevant);
   if(v.site==='dmhy'&&errors.dmhy&&v.pending.has('garden'))waiting.push('garden');
@@ -228,11 +337,12 @@ function paintReleases(v){
     notices+=`<div class="releaseEmpty">${icon('search-x',30)}${message}
       ${filtering?btn('clearReleases','','清除筛选','secondary'):''}</div>`;
   }
-  const content=notices+v.shown.map((r,i)=>releaseItem(r,i,mirrored)).join('')+
+  const content=notices+v.shown.map((r,i)=>releaseItem(r,i,mirrored,v.choose)).join('')+
     (rows.length>v.limit?btn('loadReleases','','再显示 '+Math.min(batchSize,rows.length-v.limit)+' 条'+icon('chevron-down',15),'continueList'):'');
   if(content!==v.rendered){
     list.innerHTML=content;
     v.rendered=content;
+    if(deliveries.size)showDeliveries();
   }
 }
 async function releaseAction(action,v,el){
@@ -265,7 +375,7 @@ async function releaseAction(action,v,el){
   }
   if(action==='loadReleases'){r.limit+=batchSize;return paintReleases(r)}
   if(action==='copy'){
-    const magnet=el.closest('.release').querySelector('a.get').getAttribute('href');
+    const magnet=r.shown[v].magnet;
     try{
       await navigator.clipboard.writeText(magnet);
       el.textContent='已复制';

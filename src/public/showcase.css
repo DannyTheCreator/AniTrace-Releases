@@ -188,7 +188,7 @@ body[data-page=home]{
   box-shadow:inset 0 1px #fff,0 2px 11px #0002;
 }
 .filmActions .primary:hover{background:#e4e3e0;color:#141519;transform:translateY(-1px)}
-.filmActions .primary svg{width:1.16em;height:1.16em;stroke-width:2;transition:transform .25s}
+.filmActions .primary svg{width:1.16em;height:1.16em;stroke-width:2;transition:transform var(--motion-panel) var(--ease-enter)}
 .filmActions .primary[data-do=open]:hover svg{transform:translateX(3px)}
 .filmActions .listAction,.filmActions .circleAction{
   color:#fff;background:#e7eaff21;backdrop-filter:blur(12px);
@@ -293,12 +293,12 @@ body[data-page=home]{
   content:"";position:absolute;inset:0;z-index:-1;transform:rotate(-1.2deg);
   background:linear-gradient(95deg,#efe5d0,#fff9eb 8%,#f9f3e5 66%,#fff8ea);
   box-shadow:0 .05em .22em #060d172b,inset 1px 0 #fff9ee;
-  outline:1px solid #b789552e;outline-offset:-.1em;transition:transform .23s ease;
+  outline:1px solid #b789552e;outline-offset:-.1em;transition:transform var(--motion-panel) var(--ease-enter);
 }
 .spotlight[data-letter=diary] .masthead:after{
   content:"";position:absolute;right:.31em;bottom:-.25em;pointer-events:none;
   width:.2em;height:.57em;background:linear-gradient(90deg,#be4d37,#dd7155);transform:rotate(-1.2deg);
-  clip-path:polygon(0 0,100% 0,100% 100%,50% 82%,0 100%);transform-origin:top;transition:transform .32s ease;
+  clip-path:polygon(0 0,100% 0,100% 100%,50% 82%,0 100%);transform-origin:top;transition:transform var(--motion-view) var(--ease-enter);
 }
 :root .spotlight[data-letter=diary] .heroCopy .filmTitle{
   display:block;writing-mode:vertical-rl;white-space:nowrap;overflow:visible;margin-bottom:-.14em;
@@ -419,7 +419,7 @@ body[data-page=home]{
 .slideControls picture:has(img){position:relative;display:block;height:90px;overflow:hidden;margin:0 -8px 6px}
 .slideControls [data-do=slide] img{display:block;width:100%;height:100%;object-fit:cover;object-position:center var(--tile-crop,22%)}
 @media(hover:hover) and (min-width:761px){
-  .slideControls [data-do=slide]:is(:hover,:focus-visible) span{display:block;animation:enterCopy .2s ease-out}
+  .slideControls [data-do=slide]:is(:hover,:focus-visible) span{display:block;animation:enterCopy var(--motion-quick) var(--ease-enter)}
 }
 .slideControls [data-do=slide] i{display:block;width:100%;height:2px;overflow:hidden;background:#ffffff59;border-radius:2px}
 .slideControls [data-do=slide]:hover i{background:#fffa}
@@ -432,9 +432,9 @@ body[data-page=home]{
 @keyframes slideTime{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 @keyframes revealFilm{from{opacity:.5}to{opacity:1}}
 @keyframes enterCopy{from{opacity:.4;transform:translateY(5px)}to{opacity:1;transform:none}}
-.inspector .scene{animation:revealFilm .28s ease-out}
-.spotlight .heroCopy,.inspectorBody{animation:enterCopy .25s cubic-bezier(.23,.84,.26,1)}
-.spotlight .outgoing{position:absolute;inset:0;z-index:-1;pointer-events:none;animation:leaveArt .5s ease-in-out forwards}
+.inspector.entering .scene{animation:revealFilm var(--motion-view) var(--ease-enter)}
+.spotlight:has(.outgoing) .heroCopy,.inspector.entering .inspectorBody{animation:enterCopy var(--motion-view) var(--ease-enter)}
+.spotlight .outgoing{position:absolute;inset:0;z-index:-1;pointer-events:none;animation:leaveArt var(--motion-art) var(--ease-move) forwards}
 @keyframes leaveArt{from{opacity:1}to{opacity:0}}
 .spotlight:is(.paused,.away,.touching,:not(.inView),:has(:focus-visible),:has(.storyArt>.keyVisual img:not(.sized))) .selected i:after,
 body:has(dialog[open],.inspector) .slideControls .selected i:after{animation-play-state:paused}
@@ -473,7 +473,7 @@ body:has(dialog[open],.inspector) .slideControls .selected i:after{animation-pla
 .film .entry{position:relative;isolation:isolate;overflow:hidden;aspect-ratio:16/9;border-radius:inherit}
 .film .entry:focus-visible{outline:3px solid white;outline-offset:-3px}
 .film .poster{width:100%;height:100%;border-radius:inherit;aspect-ratio:auto;z-index:-1}
-.film .poster :is(img,.tilePreview){object-position:center var(--tile-crop,22%);transition:transform .42s cubic-bezier(.21,.65,.28,1)}
+.film .poster :is(img,.tilePreview){object-position:center var(--tile-crop,22%)}
 /* Bring the group forward or leave printed lettering outside the frame. */
 [data-id="471578"]{--tile-zoom:1.12;--tile-origin:center}
 [data-id="537738"]{--tile-zoom:1.48}
@@ -566,12 +566,12 @@ img:is([data-tile-art],[data-cover]):has(+.tilePreview){opacity:0}
 .railArrows button:first-child{background:linear-gradient(-90deg,transparent,rgb(var(--night) / .74) 34%,rgb(var(--night) / .94))}
 .railArrows button:disabled{opacity:0;pointer-events:none}
 .railArrows button:not(:disabled):hover{background:#080808bf;opacity:1}
-.railArrows svg{width:27px;max-width:81%;stroke-width:2;transition:transform .15s,opacity .15s;filter:drop-shadow(0 1px 5px #0008);opacity:.8}
+.railArrows svg{width:27px;max-width:81%;stroke-width:2;transition:transform var(--motion-quick) var(--ease-enter),opacity var(--motion-quick);filter:drop-shadow(0 1px 5px #0008);opacity:.8}
 .railArrows button:hover svg{transform:scale(1.18);opacity:1}
 @media(hover:hover) and (pointer:fine){
   /* Opening a panel keeps the same hover and quick actions on every tile. */
   .film:not(:hover,:has(:focus-visible)) .quickBar button.addEpisode{opacity:0;pointer-events:none}
-  .film :is(.filmFlag,.entry>.faceScore,.rankScore){transition:opacity .14s ease-out}
+  .film :is(.filmFlag,.entry>.faceScore,.rankScore){transition:opacity var(--motion-quick) var(--ease-enter)}
   .film:is(:hover,:has(:focus-visible)) :is(.filmFlag,.entry>.faceScore,.rankScore){opacity:0}
   .film:hover .poster :is(img,.tilePreview){transform:scale(1.018)}
   .filmTrack.isOpen:not(:has(.entry[aria-expanded=true]:focus-visible)):after{display:none}
@@ -605,7 +605,7 @@ img:is([data-tile-art],[data-cover]):has(+.tilePreview){opacity:0}
 .film:has(.resumeLine) .filmProgress{left:0;right:0;background:#ffffff5c}
 .shelf .dayHead .mix,.shelf .chartScope{color:var(--sub);font-size:clamp(12px,.98vw,17px)}
 .shelf .dayHead .mix{gap:7px;margin-left:auto}
-.mix svg{transition:transform .34s}
+.mix svg{transition:transform var(--motion-view) var(--ease-enter)}
 .mix:hover svg{transform:rotate(-150deg)}
 .chart .dayHead .plain{margin-left:auto}
 .chart .chartScope{color:var(--dim)}
@@ -619,7 +619,7 @@ img:is([data-tile-art],[data-cover]):has(+.tilePreview){opacity:0}
 .chart .ordinal{
   position:absolute;left:0;bottom:0;width:51%;height:100%;z-index:-1;
   fill:var(--bg);stroke:var(--hint);stroke-width:1.35;stroke-linejoin:round;
-  transition:stroke .16s ease-out;
+  transition:stroke var(--motion-quick) var(--ease-enter),fill var(--motion-quick);
 }
 .chart .rankScore{
   position:absolute;top:4%;right:3%;font-size:clamp(12px,5.8cqw,18px);font-weight:700;
@@ -712,7 +712,6 @@ html:has(.inspectorSlot){overflow-anchor:none}
 .filmFacts>div>span{flex:none;color:#999}
 .filmFacts b{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .filmFacts>div>div{display:flex;gap:.9em;flex-wrap:wrap}
-.filmFacts button:hover{text-decoration:underline}
 .shelfNav,.shelfNav [role=tablist],.shelfNav a{display:flex;align-items:center}
 .shelfNav,.shelfNav [role=tablist]{justify-content:center;gap:clamp(27px,3.45vw,78px)}
 .shelfNav{font-size:clamp(14px,1.06vw,20px);color:#c7c7cd;font-weight:550}

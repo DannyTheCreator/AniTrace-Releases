@@ -375,6 +375,19 @@ class CollectionTests(unittest.TestCase):
             hist.return_value = [0]*31 + [8000,2000] + [0]*223
             self.assertFalse(scene_art.sparse_layer(image_data))
 
+    def test_inventory_reuses_unchanged_headers_and_rechecks_a_replaced_file(self):
+        path = posters.ORIGINALS/'101.scene'
+        photo = jpeg()
+        path.write_bytes(json.dumps(reviewed(photo)).encode()+b'\n'+photo)
+        self.assertEqual(self.hd.inventory(), [])
+        with patch.object(scene_art,'read',wraps=scene_art.read) as read:
+            self.assertEqual(self.hd.inventory(), [])
+            read.assert_not_called()
+            path.write_bytes(b'incomplete')
+            self.assertEqual(self.hd.inventory(), [self.catalog['101']])
+            self.assertEqual(self.hd.snapshot()['cached'],0)
+            read.assert_called_once_with(path,header_only=True)
+
     def test_old_checkpoint_just_before_weekly_boundary_waits_only_a_fraction(self):
         scene_art.SITES['101'] = 'https://studio.example/'
         page = '<title>作品テスト</title><img src="/visual1.jpg">'.encode()

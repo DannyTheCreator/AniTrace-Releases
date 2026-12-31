@@ -50,6 +50,13 @@
 
 ## 自定义横幅
 
-首页和详情页支持可选的本地横幅。把你有权使用的 JPG 图片按 Bangumi 数字 ID 命名，例如 `400602.jpg`，单张不超过 10 MB。当前主分支源码版放到 `src/public/art/`，1.2.0 标签源码版放到 `public/art/`，发布版放到 `%LOCALAPPDATA%\AniTrace\public\art\`，工作区试用版放到 `本地版/桌面资料/AniTrace/public/art/`。放好后刷新页面即可。本地图片不会随代码或安装包分发。
+首页和详情页支持可选的本地横幅。把你有权使用的 JPG 图片按 Bangumi 数字 ID 命名，例如 `400602.jpg`，单张不超过 10 MB。放好后刷新页面即可。本地图片不会随代码或安装包分发。
+
+| 运行方式 | 横幅目录 |
+| --- | --- |
+| Windows 发布版 | `%LOCALAPPDATA%\AniTrace\public\art\` |
+| 1.3.0 标签及当前主分支源码版 | `src/public/art/` |
+| 1.2.0 标签源码版 | `public/art/` |
+| 工作区试用版 | `本地版/桌面资料/AniTrace/public/art/` |
 
 [返回使用指南](README.md)　·　[联网与隐私 →](privacy.md)

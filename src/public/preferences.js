@@ -108,17 +108,28 @@ async function cacheProgress(command=null,progressOnly=false,retryDelay=5000){
     }
   }
 }
+// Capture both controls together so a second click during the transition
+// keeps the user's pending accent and light/dark selection.
+function previewTheme(){
+  const appearance=modal.querySelector('[data-appearance][aria-pressed=true]').dataset.appearance;
+  const palette=modal.querySelector('[name=palette]:checked').value;
+  const draw=()=>{
+    const root=document.documentElement;
+    if(root.dataset.appearance!==appearance)applyAppearance(appearance);
+    if(root.dataset.palette!==palette)setPalette(palette);
+  };
+  if(window.uiMotion)window.uiMotion.replace(document,'theme',draw);
+  else draw();
+}
 document.addEventListener('click',e=>{
   const button=e.target.closest('.settingsDialog button');
   if(!button)return;
   const {appearance,settings:tab,clear,cache}=button.dataset;
   if(appearance){
     if(button.getAttribute('aria-pressed')==='true')return;
-    const update=()=>applyAppearance(appearance);
-    if(window.uiMotion)window.uiMotion.replace(document,'theme',update);
-    else update();
-    try{localStorage.setItem('appearance',appearance)}catch{}
     for(const b of modal.querySelectorAll('[data-appearance]'))b.setAttribute('aria-pressed',String(b===button));
+    previewTheme();
+    try{localStorage.setItem('appearance',appearance)}catch{}
   }
   if(tab){
     const move=window.uiMotion?.track($('.settingsTabs'));

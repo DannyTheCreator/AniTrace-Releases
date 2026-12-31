@@ -20,6 +20,7 @@
 !/src/data/bangumi_details.jsonl
 !/src/data/calendar.json
 !/src/data/cover_sources.json
+!/src/data/detail_tags.json
 !/src/data/extra.json
 !/src/data/hero_art.json
 !/src/data/official_sites.json

@@ -33,10 +33,11 @@ const ep=a=>a.eps?'全 '+a.eps+' 集':'集数待定';
 const sname=id=>states[records[id]?.status]||'未标记';
 const prefs=()=>{try{localStorage.setItem('discoveryPeriod',JSON.stringify({year,q}))}catch{}};
 const options=(dict,selected)=>Object.entries(dict).map(([v,t])=>`<option value="${esc(v)}" ${String(selected)===v?'selected':''}>${esc(t)}</option>`).join('');
+function resetResults(){limit=30;chosen.clear()}
 function reset(){
-  limit=30;status=type=browseYear=browseStudio='';selectedTags=[];sort='rank';bulk=false;chosen.clear();
+  resetResults();
+  status=type=browseYear=browseStudio='';selectedTags=[];sort='rank';bulk=false;
 }
-function go(next){navigate(next)}
 const coverModes={smart:'智能加载',standard:'标准封面',original:'原图优先'};
 let coverMode='smart';
 try{
@@ -65,12 +66,12 @@ function coverURL(a,small=false,mode='detail'){
   // The catalog is a snapshot. A cache miss here must not start an original download.
   return a.cachedOriginal?original+'?cached=1':standard;
 }
-function poster(a,mode='detail'){
+function poster(a,mode='detail',previewSource=''){
   const source=coverURL(a,mode==='preview',mode);
   const attr=mode==='card'?'data-pending-src':'src';
   const showPreview=source?.startsWith('/original/')?!a.cachedOriginal:
     source?.startsWith('/cover/')&&(mode==='detail'||a.cachedThumb);
-  const low=showPreview&&coverURL(a,true);
+  const low=previewSource&&previewSource!==source?previewSource:showPreview&&coverURL(a,true);
   const preview=low?'<img class="coverPreview" '+attr+'="'+esc(low)+'" referrerpolicy="no-referrer" alt="">':'';
   const behavior=mode==='detail'||mode==='scene'?'loading="eager" fetchpriority="high"':'decoding="async" loading="lazy"';
   return `<div class="fallback" aria-hidden="true">${icon('clapperboard',32)}<span>${esc(a.title)}</span></div>${preview}${source?'<img '+attr+'="'+esc(source)+'" '+behavior+' referrerpolicy="no-referrer" alt="" data-cover="'+a.id+'">':''}`;
@@ -78,6 +79,7 @@ function poster(a,mode='detail'){
 const cardImages='.card .poster img[data-cover],.mini img[data-cover],.slideImage';
 const cardRequests=new WeakMap();
 async function sharpenCard(image){
+  if(cardLoadingPaused)return;
   const previous=image.getAttribute('src');
   const id=image.dataset.cover||image.closest('[data-do=slide]')?.dataset.id;
   const a=index[id];
@@ -133,6 +135,10 @@ let cardResize;
 window.addEventListener('resize',()=>{
   clearTimeout(cardResize);
   cardResize=setTimeout(watchCardImages,120);
+  const filters=page==='browse'&&$('#browseFilters');
+  if(filters&&+filters.dataset.slots!==browseSlots())updateHeading(main.firstElementChild,browseHeading());
+  const tags=page==='detail'&&$('.titleCopy .tags');
+  if(tags&&tags.classList.contains('titleTags')!==!!browseSlots())tags.outerHTML=detailTagList(index[activeId]);
 });
 document.addEventListener('load',e=>{
   const im=e.target;
@@ -144,7 +150,7 @@ document.addEventListener('load',e=>{
 },true);
 document.addEventListener('error',e=>{
   const im=e.target;
-  if(!im.isConnected||!im.matches?.('img'))return;
+  if(!im.isConnected||!im.matches?.('img')||im.dataset.pausedSrc)return;
   if(im.closest('.cast')){im.outerHTML=icon('user-round',25);return}
   if(im.dataset.tileArt){
     const a=index[im.dataset.tileArt],frame=im.closest('.film .poster,picture');
@@ -262,6 +268,7 @@ function card(a){
   const r=records[a.id],checked=chosen.has(a.id);
   const wide=expandedCards&&['atlas','movies','browse','library'].includes(page);
   return `<article data-meta="${a.id}" class="card ${bulk&&checked?'selected':''}">
+  ${wide?'<div class="wideEntry">':''}
   <${bulk?'button':'a href="'+detailURL(a)+'"'} class="entry" data-do="${bulk?'toggle':'open'}" data-v="${a.id}" aria-label="${esc(a.title)}">
     <div class="poster">${poster(a,'card')}
     ${r?`<span class="flag ${r.status}">${icon(stateIcons[r.status],13)}${r.status==='watch'?r.progress+' / '+(a.eps||'–')+' 集':sname(a.id)}</span>`:''}
@@ -269,8 +276,8 @@ function card(a){
     ${bulk?'<div class="tick">'+(checked?icon('check',19):'')+'</div>':''}</div>
     <h3${wide?' title="'+esc(a.title)+'"':''}>${esc(a.title)}</h3>
     <div class="desc">${cardLine(a)}</div>
-    ${wide?cardFacts(a):''}
   </${bulk?'button':'a'}>
+  ${wide?cardFacts(a)+'</div>':''}
   ${bulk?'':quickBar(a,wide)}
   </article>`;
 }
@@ -308,36 +315,41 @@ function searchRank(a,{term,key,words,literal,season}){
   }
   return best;
 }
-function list(){
-  const search=searchTerms(query),term=search.term,matches=new Map();
+function filteredTitles(tags,search=searchTerms(query),matches){
   const studio=browseStudio&&studioKey(browseStudio);
-  const arr=all.filter(a=>{
-    const r=records[a.id];
-    if(term){
-      const rank=searchRank(a,search);
-      if(rank===Infinity)return false;
-      matches.set(a,rank);
-    }
-    if(page==='library'&&!r)return false;
+  return all.filter(a=>{
+    if(type&&a.type!==type||browseYear&&a.year!==+browseYear)return false;
     if(page==='movies'&&a.type!=='剧场版')return false;
     if(page==='atlas'&&(!inSeason(a)||(!full&&!choose(a))))return false;
-    if(browseYear&&a.year!==+browseYear)return false;
-    if(studio&&!studios(a).has(studio))return false;
-    return (!status||(status==='none'?!r:r?.status===status))&&(!type||a.type===type)&&selectedTags.every(t=>a.tags.includes(t));
-  });
-  return arr.sort((a,b)=>{
-    if(page==='movies')return (sort==='old'?1:-1)*a.date.localeCompare(b.date)||a.id.localeCompare(b.id);
-    if(sort==='new')return b.date.localeCompare(a.date);
-    if(sort==='old')return a.date.localeCompare(b.date);
-    if(sort==='rank'){
-      if(page==='library'&&!term)return records[b.id].updated-records[a.id].updated;
-      if(!term)return ranked(a,b);
-      return matches.get(a)-matches.get(b)||(b.type==='TV')-(a.type==='TV')||
-        (b.initialVotes||0)-(a.initialVotes||0)||ranked(a,b);
+    if(page==='library'||status){
+      const r=records[a.id];
+      if(page==='library'&&!r)return false;
+      if(status&&(status==='none'?r:r?.status!==status))return false;
     }
-    if(sort==='score')return (b.score||0)-(a.score||0)||b.date.localeCompare(a.date);
-    return (b.initialScore||0)-(a.initialScore||0)||b.date.localeCompare(a.date);
+    if(search.term){
+      const rank=searchRank(a,search);
+      if(rank===Infinity)return false;
+      matches?.set(a,rank);
+    }
+    for(const tag of tags)if(!hasTag(a,tag))return false;
+    return !studio||studioParts(a.studio).has(studio)||studios(a).has(studio);
   });
+}
+function list(){
+  const search=searchTerms(query);
+  const matches=search.term&&sort==='rank'&&page!=='movies'?new Map():null;
+  const arr=filteredTitles(selectedTags,search,matches);
+  if(page==='movies'){
+    const direction=sort==='old'?1:-1;
+    return arr.sort((a,b)=>direction*a.date.localeCompare(b.date)||a.id.localeCompare(b.id));
+  }
+  if(sort==='new')return arr.sort((a,b)=>b.date.localeCompare(a.date));
+  if(sort==='old')return arr.sort((a,b)=>a.date.localeCompare(b.date));
+  if(matches)return arr.sort((a,b)=>matches.get(a)-matches.get(b)||(b.type==='TV')-(a.type==='TV')||
+    (b.initialVotes||0)-(a.initialVotes||0)||ranked(a,b));
+  if(sort==='rank')return arr.sort(page==='library'?(a,b)=>records[b.id].updated-records[a.id].updated:ranked);
+  const field=sort==='score'?'score':'initialScore';
+  return arr.sort((a,b)=>(b[field]||0)-(a[field]||0)||b.date.localeCompare(a.date));
 }
 function empty(msg){
   return `<div class="empty">${icon('library-big',38)}<h3>${msg}</h3>${btn('nav','atlas','浏览季度番剧','primary')}</div>`;
@@ -347,7 +359,32 @@ function libraryHead(){
   return `<div class="tabs libraryTabs">${Object.entries({'':'全部',...states}).map(([k,t])=>choiceButton('state',k,t+' <small>'+rec.filter(r=>!k||r.status===k).length+'</small>',status===k)).join('')}</div>`;
 }
 const pending=new Set(),queue=new Map();
+let cardLoadingPaused=false;
+// A grid of slow covers can occupy all six Chrome connections to our HTTP/1 server.
+// Leave decoded posters in place and resume the exact pending URLs after the dialog.
+function pauseCardLoading(){
+  cardLoadingPaused=true;
+  for(const image of main.querySelectorAll('.card .poster img[src]')){
+    const src=image.getAttribute('src');
+    if(image.complete||!/^\/(cover|thumb|original|keyart|scene)\//.test(src))continue;
+    image.dataset.pausedSrc=src;
+    image.removeAttribute('src');
+  }
+}
+function resumeCardLoading(){
+  if(!cardLoadingPaused)return;
+  cardLoadingPaused=false;
+  for(const image of main.querySelectorAll('img[data-paused-src]')){
+    if(!image.hasAttribute('src'))image.src=image.dataset.pausedSrc;
+    delete image.dataset.pausedSrc;
+  }
+  for(const card of main.querySelectorAll('.card:has(img[data-pending-src])'))coverObserver?.observe(card);
+  nextInfo();
+  watchCardImages();
+  upgradeLandscapes();
+}
 function nextInfo(){
+  if(cardLoadingPaused)return;
   while(queue.size&&pending.size<2){
     const [id,a]=queue.entries().next().value;
     queue.delete(id);
@@ -359,7 +396,7 @@ const landscapeCards=new Set(),landscapeRequests=new Set(),landscapeRetry=new Ma
 // Leave the cover in place while a reviewed horizontal composition decodes.
 // Only visible PC cards qualify, independently of the full-library preloader.
 function upgradeLandscapes(){
-  if(!landscapeCards.size||document.hidden||!window.matchMedia?.('(min-width: 901px)').matches||
+  if(cardLoadingPaused||!landscapeCards.size||document.hidden||!window.matchMedia?.('(min-width: 901px)').matches||
     !allowSceneDownload()||window.navigator?.connection?.saveData)return;
   for(const card of landscapeCards){
     if(landscapeRequests.size>=2)break;
@@ -398,6 +435,7 @@ function observeLandscapes(){
 window.addEventListener('online',upgradeLandscapes);
 document.addEventListener('visibilitychange',upgradeLandscapes);
 function startPoster(el,priority=false){
+  if(cardLoadingPaused&&el.closest('.card'))return;
   for(const image of el.querySelectorAll('img[data-pending-src]')){
     // Cache contents and data saving can change while the card is offscreen.
     const a=index[image.dataset.cover];
@@ -442,9 +480,11 @@ function observeCards(cards){
   }
 }
 function indexNames(a){
-  const names=[a.title,a.jp,a.roman,...(a.aliases||[])].filter(Boolean);
-  const unique=new Set(names.map(name=>name.normalize('NFKC').toLowerCase().trim()));
-  a.search=Array.from(unique,name=>[name,searchKey(name)]);
+  const names=new Set();
+  for(const raw of [a.title,a.jp,a.roman,...(a.aliases||[])]){
+    if(raw)names.add(raw.normalize('NFKC').toLowerCase().trim());
+  }
+  a.search=Array.from(names,name=>[name,searchKey(name)]);
 }
 function syncNames(a,d){
   if(!d.title)return;
@@ -479,11 +519,15 @@ async function loadInfo(a){
     syncNames(a,{title,jp,aliases});
     const previousPic=a.pic;
     Object.assign(a,info);a.fetched=true;
-    if(activeId===a.id&&page==='detail')render();
+    if(info.animationStudio)indexStudios(a);
+    if(activeId===a.id&&page==='detail')repaintDetails(a,'subject');
     refreshMetadata(a,previousPic);
   }catch{}finally{pending.delete(a.id);nextInfo()}
 }
 function refreshMetadata(a,previousPic){
+  updateMetadataLinks(()=>paintMetadata(a,previousPic));
+}
+function paintMetadata(a,previousPic){
   refreshPreview(a);
   if(page==='home'&&heroItems[hero]===a){
     // Keep the artwork, focus and the eight-second countdown intact as ratings arrive.
@@ -503,7 +547,8 @@ function refreshMetadata(a,previousPic){
     const source=coverURL(a,false,mode);
     if(old&&source?.startsWith('/')&&old.getAttribute('src')!==source){
       cardRequests.delete(old);
-      if(old.dataset.pendingSrc)old.dataset.pendingSrc=source;
+      if(old.dataset.pausedSrc)old.dataset.pausedSrc=source;
+      else if(old.dataset.pendingSrc)old.dataset.pendingSrc=source;
       else old.src=source;
     }
     if(!el.querySelector('img')){
@@ -532,6 +577,11 @@ function shareButton(kind,label,id=''){
 function statistics(){
   const saved=all.filter(a=>records[a.id]), done=saved.filter(a=>records[a.id].status==='done');
   const rated=saved.filter(a=>records[a.id].score).sort((a,b)=>records[b.id].score-records[a.id].score||records[b.id].updated-records[a.id].updated);
+  const quarters=new Map();
+  for(const {year,q} of done){
+    if(!quarters.has(year))quarters.set(year,[0,0,0,0]);
+    quarters.get(year)[q]++;
+  }
   const metrics={
     '我的收藏':saved.length,'正在追番':saved.filter(a=>watched(a)==='watch').length,
     '累计看过':done.length,'看过的剧场版':done.filter(a=>a.type==='剧场版').length,
@@ -542,9 +592,8 @@ function statistics(){
     ${strip('我的评分',rated,'myScores')}</section>`:'';
   return '<div class="pageTop shareHeading"><h2>数据统计</h2>'+shareButton('year','分享年度总结')+'</div><div class="metrics">'+Object.entries(metrics).map(([k,v])=>`<div>${k}<strong>${v}</strong></div>`).join('')+'</div>'+reviews+
     (done.length?'<h2>按播出季度回顾</h2><p class="muted">格内数字为看过的部数，点击查看对应季度。</p>'+
-    [...new Set(done.map(a=>a.year))].sort((a,b)=>b-a).map(y=>`<div class="heat"><b>${y}</b>${seasons.map((s,i)=>{
-      let count=done.filter(a=>a.year===y&&a.q===i).length;
-      return btn('heat',y+'-'+i,s+' '+count,'level'+Math.min(count,4))}).join('')}</div>`).join(''):empty('标记看过后，就能在这里回顾每个番季'));
+    [...quarters].sort(([a],[b])=>b-a).map(([y,counts])=>`<div class="heat"><b>${y}</b>${counts.map((count,i)=>
+      btn('heat',y+'-'+i,seasons[i]+' '+count,'level'+Math.min(count,4))).join('')}</div>`).join(''):empty('标记看过后，就能在这里回顾每个番季'));
 }
 function restoreRatingFocus(previous){
   if(!previous)return;
@@ -554,7 +603,21 @@ function restoreRatingFocus(previous){
 function refreshView(action){
   render({},undefined,action);
 }
+function updateHeading(head,heading){
+  const active=document.activeElement;
+  const focused=head.contains(active)||active?.matches('.dayLink,#results .empty button')?active:null;
+  const offset=head.querySelector('.tabs')?.scrollLeft;
+  head.innerHTML=heading;
+  const tabs=head.querySelector('.tabs');
+  if(tabs&&offset)tabs.scrollLeft=offset;
+  if(focused){
+    const next=[...head.querySelectorAll('button,select')].find(el=>!el.closest('[hidden]')&&
+      (focused.id?el.id===focused.id:el.dataset.do===focused.dataset.do&&el.dataset.v===focused.dataset.v));
+    (next||head.querySelector('.facetSwitch,.periodButton,.tabs .active'))?.focus({preventScroll:true});
+  }
+}
 function render(offsets={},range,action=''){
+  if(libraryDirty&&!bulk)syncLibrary();
   const from=document.body.dataset.page;
   const navigating=from!==page||page==='detail'&&$('.titlePoster')?.dataset.v!==activeId;
   const rating=document.activeElement?.closest?.('.heroInfo .scoreLink,.titleCopy .sourceRating');
@@ -581,17 +644,7 @@ function render(offsets={},range,action=''){
     if(navigating||!$('#results'))main.innerHTML='<div class="collectionHead"></div><div id="results"></div>';
     const head=main.firstElementChild;
     const move=action?window.uiMotion?.track(head):null;
-    const active=document.activeElement;
-    const focused=head.contains(active)||active?.matches('.dayLink,#results .empty button')?active:null;
-    const offset=head.querySelector('.tabs')?.scrollLeft;
-    head.innerHTML=heading;
-    const tabs=head.querySelector('.tabs');
-    if(tabs&&offset)tabs.scrollLeft=offset;
-    if(focused){
-      const next=[...head.querySelectorAll('button,select')].find(el=>!el.closest('[hidden]')&&
-        (focused.id?el.id===focused.id:el.dataset.do===focused.dataset.do&&el.dataset.v===focused.dataset.v));
-      (next||head.querySelector('.facetSwitch,.periodButton,.tabs .active'))?.focus({preventScroll:true});
-    }
+    updateHeading(head,heading);
     move?.();
     region=main.lastElementChild;
     // Until the new list is drawn the outgoing cards still belong to the old filter.
@@ -609,11 +662,11 @@ function render(offsets={},range,action=''){
   else if(page==='schedule'){schedule(collection);syncURL()}
   else if(page==='detail'){
     const a=index[activeId];
-    main.innerHTML=detailView(a);
-    if(range!==undefined&&$('#episodeRange')&&+range<a.eps){
-      $('#episodeRange').value=range;
-      $('.episodeNumbers').innerHTML=episodeNumbers(a,+range);
-    }
+    const toggle=!navigating&&$('.moreTitleTags');
+    const restoreToggle=toggle&&toggle===document.activeElement;
+    main.innerHTML=detailView(a,!!toggle&&toggle.getAttribute('aria-expanded')==='true');
+    if(restoreToggle)$('.moreTitleTags')?.focus({preventScroll:true});
+    restoreEpisodeRange(a,range);
     for(const k of ['subject','characters','subjects'])part(a,k);
     const subject=detailParts.get(a.id)?.subject;
     if(subject!==undefined&&!subject?.staff?.length)part(a,'persons');
@@ -654,10 +707,7 @@ function popup(title,html,cls='',dialog=modal,context=''){
   dialog.innerHTML=`<div class="dialogHead"><h2 id="${label}">${esc(title)}</h2>${context}${btn('close','',icon('x',20),'icon','关闭')}</div>${html}`;
   dialog.setAttribute('aria-labelledby',dialog.querySelector('#workTitle')?label+' workTitle':label);
   if(!dialog.open)dialog.showModal();
-  else{
-    dialog.querySelector('.dialogHead .icon').focus({preventScroll:true});
-    window.uiMotion?.enter(dialog);
-  }
+  else dialog.querySelector('.dialogHead .icon').focus({preventScroll:true});
   dialog.scrollTop=0;
 }
 function closePopups(){
@@ -682,12 +732,12 @@ function workIdentity(a){
     ${rating||source?`<div class="workScore">${rating}${source}</div>`:''}`;
 }
 function workDetails(a){
-  const studio=studioName(a);
+  const studio=studioLinks(a,true);
   const description=descriptions[a.id]||a.summary||heroText[a.id]||shortStories[a.id];
   const rel=relatedWorks(a).slice(0,8);
-  return `<div class="tags">${displayTags(a).slice(0,5).map(t=>'<span>'+esc(t)+'</span>').join('')}</div>
+  return `<div class="tags">${displayTags(a).slice(0,5).map(t=>tagLink(t,true)).join('')}</div>
     <div class="line"><span>首播</span><strong>${esc(a.date)}</strong></div>
-    ${studio?'<div class="line"><span>制作</span><strong>'+esc(studio)+'</strong></div>':''}
+    ${studio?'<div class="line"><span>制作</span><strong>'+studio+'</strong></div>':''}
     ${rel.length?'<h4>关联作品</h4>'+rel.map(x=>btn('open',x.id,esc(x.title)+icon('chevron-right',15),'relation')).join(''):''}
     ${description?'<h4>作品简介</h4><p>'+esc(description)+'</p>':''}`;
 }
@@ -746,10 +796,14 @@ function editRecord(a,draft){
   if(!a.day&&!a.fetched&&!pending.has(a.id)&&/^\d+$/.test(a.id))loadInfo(a);
   const r=draft||records[a.id]||{};
   const art=a.banner?bannerURL(a):coverURL(a,false,'editor');
+  // The quick panel can have a decoded image even before the catalogue knows
+  // about a new thumbnail. Keep it visible until the larger cover arrives.
+  const thumb=modal.open&&modal.querySelector('.quickTitle img[data-cover]');
+  const preview=thumb?.naturalWidth&&thumb.dataset.cover===a.id?thumb.getAttribute('src'):'';
   popup('编辑记录',`<div class="recordBody">
     <div class="recordWork" ${artDirection(a)}>
       ${art?`<img class="workBackdrop backdrop" src="${esc(art)}" alt="" referrerpolicy="no-referrer">`:''}
-      <div class="workCover"><div class="mini">${poster(a,'editor')}</div></div>
+      <div class="workCover"><div class="mini">${poster(a,'editor',preview)}</div></div>
       <div class="workIdentity">${workIdentity(a)}</div>
       <div class="workTools">
         <button type="button" data-do="workInfo" aria-expanded="false" aria-controls="workDetails">${icon('book-open',16)}作品资料${icon('chevron-down',14)}</button>
@@ -791,7 +845,12 @@ function syncProgress(form,a,selected=false){
 }
 function editProgress(form){
   const a=index[form.dataset.id],{progress,status}=form.elements;
-  if(a.eps&&status.value==='done'&&+progress.value!==a.eps)status.value='watch';
+  // Only an actual episode edit infers the state. Changing a note or explicitly
+  // picking a status afterwards must leave the user's choice intact.
+  const count=+progress.value;
+  if(a.eps&&count===a.eps)status.value='done';
+  else if((a.eps&&status.value==='done')||
+          (status.value==='wish'&&Number.isInteger(count)&&count>0&&count<=(a.eps||99999)))status.value='watch';
   syncProgress(form,a);
 }
 function updateScore(form){
@@ -892,6 +951,7 @@ function save(changes,msg,options={}){
       if(pendingWrite===next)pendingWrite=null;
       if(owner)owner.ariaBusy='false';
       if(form)form.inert=false;
+      if(libraryDirty)syncLibrary();
     });
   pendingWrite=next;
   return next;
@@ -932,6 +992,7 @@ async function writeLibrary(changes,msg,{importing,reverse,expected,batch},owner
     msg=count?'已导入 '+count+' 部':'没有需要导入的新记录';
     if(skipped)msg+='，跳过 '+skipped+' 部'+(saved.invalid?'（'+saved.invalid+' 条记录无效）':'');
   }else records=saved;
+  if(!importing||saved.imported.length)libraryChannel?.postMessage('changed');
   if(owner&&modal.open&&owner===modal.firstElementChild)modal.close();
   if(batch&&batch.length===chosen.size&&batch.every(id=>chosen.has(id))){bulk=false;chosen.clear()}
   const restore=reverse?.origin;
@@ -978,6 +1039,47 @@ async function readJSON(url){
 function recordMap(value){
   return value&&typeof value==='object'&&!Array.isArray(value);
 }
+// Signal a committed change only. The local service remains the source of truth
+// across tabs, browser profiles and windows restored after the service restarts.
+let libraryChannel,libraryDirty=false,libraryReading=false;
+function requestLibrarySync(){
+  libraryDirty=true;
+  return syncLibrary();
+}
+function libraryBusy(){
+  return !catalogReady||document.hidden||pendingWrite||bulk||$('dialog[open]')?.open;
+}
+async function syncLibrary(){
+  if(!libraryDirty||libraryReading||libraryBusy())return;
+  const before=records;
+  libraryDirty=false;
+  libraryReading=true;
+  let latest;
+  try{latest=await readJSON('/api/library')}
+  catch{return} // Keep the last known records until the next activation.
+  finally{libraryReading=false}
+  // Another change may have committed, or an editor opened, during the read.
+  if(libraryDirty||before!==records||libraryBusy())return requestLibrarySync();
+  if(!recordMap(latest)||JSON.stringify(latest)===JSON.stringify(before))return;
+  if(undo&&Object.keys(undo.records).some(id=>JSON.stringify(before[id])!==JSON.stringify(latest[id]))){
+    undo=null;
+    if($('#toast [data-do=undo]'))toast('另一页已更新这条记录');
+  }
+  const panel=inspector&&captureInspector();
+  if(panel&&before[inspector.id]?.progress!==latest[inspector.id]?.progress)delete inspector.range;
+  records=latest;
+  render(stripOffsets());
+  if(panel){restoreInspector(panel);syncURL()}
+}
+try{
+  if(window.BroadcastChannel){
+    libraryChannel=new window.BroadcastChannel('AniTrace.library');
+    libraryChannel.onmessage=requestLibrarySync;
+  }
+}catch{} // Focus still works if the browser blocks cross-tab messaging.
+window.addEventListener('focus',()=>{if(catalogReady&&!libraryReading)requestLibrarySync()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&catalogReady&&!libraryReading)requestLibrarySync()});
+document.addEventListener('close',syncLibrary,true);
 async function exportRecords(){
   const owner=modal.firstElementChild;
   try{
@@ -1007,7 +1109,7 @@ document.addEventListener('click',e=>{
   if(el.dataset.do==='retryStart')return location.reload();
   if(!catalogReady)return;
   switch(el.dataset.do){
-    case 'nav':return go(v);
+    case 'nav':return navigate(v);
     case 'shelf':return navigate(v,'',true,{
       library:{status:'watch'},schedule:{singleDay:true},atlas:{sort:'score',full:false}
     }[v]);
@@ -1053,27 +1155,40 @@ document.addEventListener('click',e=>{
     }
     case 'pickYear':$('.periodMenu').dataset.pinned='1';return fillQuarters(+v);
     case 'pickSeason':return changePeriod(menuYear,+v);
-    case 'curate':if(full===(v==='1'))return;full=v==='1';limit=30;chosen.clear();break;
-    case 'format':if(type===v)return;type=v;limit=30;chosen.clear();break;
+    case 'curate':if(full===(v==='1'))return;full=v==='1';resetResults();break;
+    case 'format':if(type===v)return;type=v;resetResults();break;
     case 'browseTag':return navigate('browse','',true,{tags:[v]});
     case 'browseStudio':return navigate('browse','',true,{studio:v});
-    case 'clearStudio':browseStudio='';limit=30;chosen.clear();break;
-    case 'tag':
-      selectedTags=!v?[]:selectedTags.includes(v)?selectedTags.filter(t=>t!==v):[...selectedTags,v];
-      limit=30;chosen.clear();break;
-    case 'year':if(browseYear===v)return;browseYear=v;limit=30;chosen.clear();break;
+    case 'clearStudio':browseStudio='';resetResults();break;
+    case 'detailTags':return openTagPicker();
+    case 'toggleTitleTags':{
+      const extra=$('#extraTitleTags');
+      const toggle=()=>{
+        extra.hidden=!extra.hidden;
+        el.setAttribute('aria-expanded',String(!extra.hidden));
+      };
+      return window.uiMotion?window.uiMotion.resize(extra.parentElement,toggle):toggle();
+    }
+    case 'sourceTag':case 'audienceTag':case 'tag':
+      selectedTags=!v&&!browseSlots()?[]:changeTags(selectedTags,v,el.dataset.do);
+      resetResults();break;
+    case 'year':if(browseYear===v)return;browseYear=v;resetResults();break;
     case 'foldFilters':return toggleBrowseFilters(el);
     case 'resetBrowse':reset();break;
     case 'clearSearch':
       searchInput.value='';searchInput.focus();return searchCatalog();
     case 'unfilter':reset();full=true;break;
-    case 'back':if(history.state?.fromApp){history.back();return}return go('home');
-    case 'edit':return editRecord(index[v]);
+    case 'back':return history.state?.fromApp?history.back():navigate('home');
+    case 'edit':
+      if(modal.open&&window.uiMotion)return window.uiMotion.switchDialog(modal,()=>editRecord(index[v]));
+      return editRecord(index[v]);
     case 'workInfo':{
       const more=$('#workDetails');
-      more.hidden=!more.hidden;
-      el.setAttribute('aria-expanded',String(!more.hidden));
-      return;
+      const expand=el.getAttribute('aria-expanded')==='false';
+      el.setAttribute('aria-expanded',String(expand));
+      const draw=()=>{more.hidden=!expand};
+      if(!window.uiMotion?.desktop.matches)return draw();
+      return window.uiMotion.replace(more.parentElement,expand?'expand':'collapse',draw);
     }
     case 'step':{
       const input=el.form.elements.progress;
@@ -1087,7 +1202,7 @@ document.addEventListener('click',e=>{
     }
     case 'section':return showSection(v);
     case 'retryDetails':return retryDetails(index[v]);
-    case 'rate':return quickPanel(index[v]);
+    case 'rate':case 'mark':return quickPanel(index[v]);
     case 'setRate':{
       const [id,n]=v.split(':');
       return save(()=>({[id]:{...(records[id]||makeRecord(id,'watch')),score:+n,updated:Date.now()}}),+n?'我的评分 · '+n+' 分':'评分已清除');
@@ -1098,7 +1213,7 @@ document.addEventListener('click',e=>{
       const title=el.closest('.progressBox')?'':'《'+index[id].title+'》';
       return saveProgress(id,episode,title);
     }
-    case 'heat':{const [y,n]=v.split('-').map(Number);go('atlas');full=true;return changePeriod(y,n)}
+    case 'heat':return navigate('atlas','',true,{full:true,period:v.split('-').map(Number)});
     case 'filters':{
       let field=(title,id,dict,val)=>`<label>${title}<select id="${id}">${options({'':'全部',...dict},val)}</select></label>`;
       let choices=items=>Object.fromEntries(items.map(t=>[t,t]));
@@ -1108,9 +1223,9 @@ document.addEventListener('click',e=>{
         ${field('观看状态','status',page==='library'?states:{none:'未标记',...states},status)}
       </div><div class="end">${btn('clear','','重置','secondary')}${btn('apply','','应用筛选','primary')}</div>`);
     }
-    case 'apply':type=$('#type')?.value||'';selectedTags=$('#tag').value?[$('#tag').value]:[];status=$('#status').value;limit=30;chosen.clear();modal.close();break;
+    case 'apply':type=$('#type')?.value||'';selectedTags=$('#tag').value?[$('#tag').value]:[];status=$('#status').value;resetResults();modal.close();break;
     case 'clear':reset();modal.close();break;
-    case 'state':if(status===v)return;status=v;limit=30;chosen.clear();break;
+    case 'state':if(status===v)return;status=v;resetResults();break;
     case 'bulk':bulk=!bulk;chosen.clear();break;
     case 'toggle':{
       if(chosen.has(v))chosen.delete(v);else chosen.add(v);
@@ -1125,7 +1240,6 @@ document.addEventListener('click',e=>{
       if(e.detail===0)main.querySelector('button,select,.entry')?.focus({preventScroll:true});
       return;
     case 'open':return navigate('detail',v);
-    case 'mark':return quickPanel(index[v]);
     case 'quick':{
       const [id,st]=v.split(':');return save(()=>({[id]:makeRecord(id,st)}),'已标记为'+states[st]);
     }
@@ -1148,8 +1262,8 @@ document.addEventListener('change',async e=>{
     window.uiMotion?.enter($('.episodeNumbers'));
     if(inspector){inspector.range=t.value;syncURL()}
   }
-  if(t.id==='browseYear'){browseYear=t.value;limit=30;chosen.clear();refreshView('year')}
-  if(t.id==='sort'){sort=t.value;limit=30;chosen.clear();refreshView('sort')}
+  if(t.id==='browseYear'){browseYear=t.value;resetResults();refreshView('year')}
+  if(t.id==='sort'){sort=t.value;resetResults();refreshView('sort')}
   if((t.id==='coverMode'||t.id==='movieQuality')&&Object.hasOwn(coverModes,t.value)){
     coverMode=t.value;
     try{localStorage.setItem('coverMode',t.value)}catch{}
@@ -1158,7 +1272,7 @@ document.addEventListener('change',async e=>{
     if(t.id==='movieQuality')$('#movieQuality').focus({preventScroll:true});
   }
   if(t.name==='palette'){
-    setPalette(t.value);
+    previewTheme();
     try{localStorage.setItem('palette',t.value)}catch{}
   }
   if(t.name==='status')syncProgress(t.form,index[t.form.dataset.id],true);
@@ -1203,7 +1317,10 @@ function searchCatalog(e){
   }
   if(value===query)return;
   if(page!=='browse')return navigate('browse','',true,{query:value});
-  query=value;limit=30;chosen.clear();window.scrollTo(0,0);render();
+  // An input committed during a pending navigation must win that race too.
+  const draw=()=>{query=value;resetResults();window.scrollTo(0,0);render()};
+  if(window.uiMotion)return window.uiMotion.page(draw,false);
+  draw();
 }
 // An IME may send its last input while isComposing is still true. Register
 // compositionend as a real listener. The value check deduplicates a final input.
@@ -1242,10 +1359,13 @@ window.addEventListener('focus',checkLocalDay);
 document.addEventListener('visibilitychange',checkLocalDay);
 document.addEventListener('close',checkLocalDay,true);
 function registerTitle(a){
+  a.related??=[];
   indexNames(a);
-  a.initialScore=a.score;a.initialVotes=a.votes;
+  indexStudios(a);
+  indexRanking(a);
   if(a.aid&&!byAid.has(a.aid))byAid.set(a.aid,a);
-  a.rank=priority.includes(a.id)?priority.indexOf(a.id):100;
+  const rank=priority.indexOf(a.id);
+  a.rank=rank<0?100:rank;
   index[a.id]=a;
 }
 function applyCalendar(items){
@@ -1270,11 +1390,15 @@ function applyCalendar(items){
     if(renamed)syncNames(a,d);
     const pic=a.pic;
     let changed=renamed;
-    for(const k of ['score','votes','eps','summary','pic']){
+    for(const k of ['score','votes','eps','summary','pic','animationStudio']){
       if(d[k]&&d[k]!==a[k]){a[k]=d[k];changed=true}
     }
+    if(d.subjectTags&&JSON.stringify(d.subjectTags)!==JSON.stringify(a.subjectTags)){
+      a.subjectTags=d.subjectTags;changed=true;
+    }
     if(changed){
-      a.initialScore=a.score;a.initialVotes=a.votes;
+      indexStudios(a);
+      indexRanking(a);
       refreshMetadata(a,pic);
       if(page==='detail'&&a.id===activeId&&!modal.open)repaintDetails(a,'subject');
     }
@@ -1309,10 +1433,15 @@ async function init(){
   window.navigator?.connection?.addEventListener?.('change',syncArtworkMode);
   try{setPalette(localStorage.getItem('palette')||'amber')}catch{}
   for(const i of document.querySelectorAll('[data-icon]'))i.outerHTML=icon(i.dataset.icon,i.dataset.icon==='settings'?21:17);
-  [all,records]=await Promise.all(['/api/catalog','/api/library'].map(readJSON));
+  // Older local servers can still supply the basic catalogue without the tag index.
+  const [catalog,library,groups]=await Promise.all([
+    readJSON('/api/catalog'),readJSON('/api/library'),readJSON('/api/detail-tags').catch(()=>null)
+  ]);
+  all=catalog;records=library;
   if(!Array.isArray(all)||!recordMap(records))throw Error('资料格式有误');
   index={};
   all.forEach(registerTitle);
+  if(groups)indexDetailTags(groups);
   const counts=new Map();
   for(const a of all)for(const t of a.tags)counts.set(t,(counts.get(t)||0)+1);
   tagNames=[...counts.keys()].sort((a,b)=>counts.get(b)-counts.get(a));
@@ -1323,6 +1452,7 @@ async function init(){
   }catch{}
   route();
   catalogReady=true;
+  if(libraryDirty)syncLibrary();
   checkLocalDay();
   window.setTimeout?.(syncCalendar,0);
   if(searchInput.value)searchCatalog();

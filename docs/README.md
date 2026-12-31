@@ -6,12 +6,12 @@
 
 ## 下载与启动
 
-放課後 1.2.0 支持 **Windows 10 / 11 x64**。两个文件包含同一个未签名的启动器，任选一个即可。无需安装 Python，也无需注册。
+放課後 1.3.0 支持 **Windows 10 / 11 x64**。两个文件包含同一个未签名的启动器，任选一个即可。无需安装 Python，也无需注册。
 
 | 下载 | 打开方式 |
 | --- | --- |
-| **[Windows 版 EXE](https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.2.0/v1.2.0-win-x64.exe)** | [核对文件](#校验下载文件)后，双击 `v1.2.0-win-x64.exe`。 |
-| [便携 ZIP](https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.2.0/v1.2.0-win-x64.zip) | 右键选择「全部解压」，双击 `放課後-1.2.0-win-x64.exe`。附使用说明和第三方许可。 |
+| **[Windows 版 EXE](https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.3.0/v1.3.0-win-x64.exe)** | [核对文件](#校验下载文件)后，双击 `v1.3.0-win-x64.exe`。 |
+| [便携 ZIP](https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.3.0/v1.3.0-win-x64.zip) | 右键选择「全部解压」，双击 `放課後-1.3.0-win-x64.exe`。附使用说明和第三方许可。 |
 
 GitHub 的绿色「Code」按钮和发布页里的「Source code」提供[源码](../src/README.md)。想直接使用，请选上面的 EXE 或 ZIP。其他版本见[发布记录](https://github.com/DannyTheCreator/AniTrace-Releases/releases)。
 
@@ -21,11 +21,11 @@ GitHub 的绿色「Code」按钮和发布页里的「Source code」提供[源码
 
 ### 校验下载文件
 
-在下载目录打开 PowerShell，根据下载的文件运行其中一条命令。将结果中的 `Hash` 与 [SHA256SUMS.txt](https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.2.0/SHA256SUMS.txt) 里同名文件的值逐字对照，字母大小写不影响结果。如果不同，请勿运行，回到 [1.2.0 发布页](https://github.com/DannyTheCreator/AniTrace-Releases/releases/tag/v1.2.0)重新下载。
+在下载目录打开 PowerShell，根据下载的文件运行其中一条命令。将结果中的 `Hash` 与 [SHA256SUMS.txt](https://github.com/DannyTheCreator/AniTrace-Releases/releases/download/v1.3.0/SHA256SUMS.txt) 里同名文件的值逐字对照，字母大小写不影响结果。如果不同，请勿运行，回到 [1.3.0 发布页](https://github.com/DannyTheCreator/AniTrace-Releases/releases/tag/v1.3.0)重新下载。
 
 ```powershell
-Get-FileHash -LiteralPath '.\v1.2.0-win-x64.exe' -Algorithm SHA256
-Get-FileHash -LiteralPath '.\v1.2.0-win-x64.zip' -Algorithm SHA256
+Get-FileHash -LiteralPath '.\v1.3.0-win-x64.exe' -Algorithm SHA256
+Get-FileHash -LiteralPath '.\v1.3.0-win-x64.zip' -Algorithm SHA256
 ```
 
 ## 把第一部番加入收藏
@@ -34,7 +34,7 @@ Get-FileHash -LiteralPath '.\v1.2.0-win-x64.zip' -Algorithm SHA256
 
 ![我的收藏，封面上显示已看集数和总集数，右下角的加一按钮可以更新进度](assets/library.jpg)
 
-- 想按播出日找番、补记多集、评分或做年度总结，见[追番与记录](tracking.md)。
+- 想按题材挑一部新番，试试[详细标签](tracking.md#详细标签)。按播出日找番、补记多集、评分和做年度总结，见[追番与记录](tracking.md)。
 - 图片首次浏览时按需加载。可以在「设置与备份 → 缓存管理」启用预加载，全库可能占用数 GB 流量和磁盘空间。详见[画质与缓存](artwork.md)。
 - 没有网络时，仍可搜索内置的 8,930 条基础动画记录、查看已有资料并编辑收藏。详见[联网与隐私](privacy.md)。
 
@@ -56,7 +56,7 @@ Get-FileHash -LiteralPath '.\v1.2.0-win-x64.zip' -Algorithm SHA256
 | 运行方式 | 收藏数据库 | 默认端口 |
 | --- | --- | --- |
 | Windows 发布版（EXE 或 ZIP） | `%LOCALAPPDATA%\AniTrace\data\user.db` | 18756，被占用时自动选择空闲端口 |
-| 当前主分支源码版 | `src/data/user.db` | 8756 |
+| 1.3.0 标签及当前主分支源码版 | `src/data/user.db` | 8756 |
 | 1.2.0 及以前的标签源码版 | `data/user.db` | 8756 |
 
 从旧源码目录升级时，先在原版本导出，再在新版导入。原数据库和自定义横幅不会自动搬迁。开发工作区内的本地试用版另有独立目录，见[本机缓存](../src/BUILD.md#本机缓存)。

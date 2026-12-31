@@ -8,7 +8,7 @@
 | --- | --- |
 | [启动放課後.cmd](启动放課後.cmd)、`server.py`、`desktop.py` | Windows 源码启动器、本地服务和桌面入口。 |
 | [后台运行放課後.pyw](后台运行放課後.pyw) | 可选的 Windows 源码托盘入口，使用本机 Python 的 `pywin32`，不随桌面版打包。 |
-| `app_info.py`、`app_paths.py` | 产品名、版本、Windows 文件名和本机数据路径。 |
+| `app_info.py`、`app_paths.py` | 产品名、版本、Windows 文件名、前端资源清单和本机数据路径。 |
 | `bangumi.py`、`series.py`、`detail_archive.py` | Bangumi 请求、详情缓存与离线资料索引。 |
 | `preload.py`、`art_preload.py` | 近十年缩略图与全库高清图的后台预加载、进度记录和重试。 |
 | `public/` | 网页、样式和脚本。`public/art/` 单独保存用户自定义的横幅。 |
@@ -68,7 +68,7 @@ node --test (Get-ChildItem tests/test_*.js).FullName
 
 有需要时为源码版的 Python 安装 `pywin32`，再运行 `pythonw -B 后台运行放課後.pyw`。托盘和前台共用 `server.source_server()`，仅监听回环地址。重复启动会先核对已有服务的 `/api/ping`，不接管其他程序的端口。更改 Python 代码后，右键黄猫图标选择「停止服务并退出」，再重新启动。托盘诊断日志按需写入 `data/放課後托盘.log`。
 
-希望首次启动时同时打开首页，可运行 `pythonw -B 后台运行放課後.pyw --open`。已有实例时直接打开其首页。
+要同时打开首页，可运行 `pythonw -B 后台运行放課後.pyw --open`。省略 `--open` 时只启动或复用后台服务，即使已有实例也不会打开网页。
 
 在终端也可运行 `python -B 后台运行放課後.pyw --stop`，等待当前端口的托盘保存进度并退出。它只通知本机对应的托盘窗口，前台运行的服务仍用 `Ctrl+C` 停止。
 
@@ -101,12 +101,12 @@ python -m venv .build-env
 
 | `dist/` 中的文件 | 用途 |
 | --- | --- |
-| `放課後-1.2.0-win-x64.exe` | 可直接发给 Windows 用户。 |
-| `放課後-1.2.0-win-x64.zip` | 同一 EXE，附使用说明与第三方许可。 |
+| `放課後-1.3.0-win-x64.exe` | 可直接发给 Windows 用户。 |
+| `放課後-1.3.0-win-x64.zip` | 同一 EXE，附使用说明与第三方许可。 |
 | `SHA256SUMS.txt` | 上述两个文件的 SHA-256。发布时将这三个文件一起作为 Release 附件。 |
-| `放課後-1.2.0-源码.zip` | 本次实际用于构建的源码快照。保留仓库的 `src/`、`docs/`、首页和工作流，无 Git 历史或运行时资料。截图仅供文档使用，不进入 EXE 或便携 ZIP。 |
+| `放課後-1.3.0-源码.zip` | 本次实际用于构建的源码快照。保留仓库的 `src/`、`docs/`、首页和工作流，无 Git 历史或运行时资料。截图仅供文档使用，不进入 EXE 或便携 ZIP。 |
 
-新增或改名文件后，同步检查 `prepare_release.py` 中的源码与测试清单，以及 `build_windows.py` 中的前端和数据清单。构建会读取工作区中的当前文件，包括清单内尚未提交的内容。发布前请检查 Git 差异，将目标源码提交到对应版本。
+新增或改名文件后，检查 `prepare_release.py` 中的源码与测试清单和 `build_windows.py` 中的数据清单。本机服务与 Windows 打包共用 `app_info.py` 的 `PUBLIC_ASSETS` 前端资源清单。构建会读取工作区中的当前文件，包括清单内尚未提交的内容。发布前请检查 Git 差异，将目标源码提交到对应版本。
 
 只需要重新编译 EXE 和便携包时，可以直接运行底层打包脚本，完成后按下节手动自检。
 
@@ -116,7 +116,7 @@ python -m venv .build-env
 
 ### 核验 Windows 包
 
-文件名由 [app_info.py](app_info.py) 生成，例如 `放課後-1.2.0-win-x64.exe`。在 `src/` 中用 PowerShell 自检并核验两个文件。
+文件名由 [app_info.py](app_info.py) 生成，例如 `放課後-1.3.0-win-x64.exe`。在 `src/` 中用 PowerShell 自检并核验两个文件。
 
 ```powershell
 $version = python -B -c "from app_info import VERSION; print(VERSION)"
@@ -131,6 +131,8 @@ foreach ($file in "$package.exe", "$package.zip") {
 ```
 
 构建脚本按清单打包静态文件、目录索引和托盘图标，检查归档内容并生成 EXE、ZIP 与 UTF-8 编码的 `SHA256SUMS.txt`。自检在临时目录运行，验证托盘消息、Chrome 首页、空收藏、写入与重新打开。不要将 `build/`、`dist/`、本机数据库或缓存提交到 Git。
+
+自动验证 EXE 时使用 `--self-test`，它使用独立的无头 Chrome，不显示托盘图标。需要额外点测时可在隔离目录运行不带 `--open` 的 `server.py`，配合独立端口和无头浏览器。仅隐藏控制台或更改 `LOCALAPPDATA` 仍会让正常启动的 EXE 打开用户的浏览器并显示第二个黄猫。
 
 ## GitHub Actions
 
@@ -148,7 +150,7 @@ if ($LASTEXITCODE -eq 0) { git push origin "refs/tags/$tag" }
 
 [放課後公开发布仓库](https://github.com/DannyTheCreator/AniTrace-Releases) 只接收已核对的版本快照。这里的工作流会执行测试和构建，跳过自动创建草稿。发布时一并上传同一次构建的 EXE、ZIP 和 `SHA256SUMS.txt`，避免混用不同构建的校验值。
 
-GitHub 会过滤附件名中的汉字。上传时将完整文件名用作页面显示标签，将下载文件名设为 `v1.2.0-win-x64.exe` 和 `v1.2.0-win-x64.zip`，随版本更新。保留 EXE 和 ZIP 的原始内容，只替换发布用 `SHA256SUMS.txt` 每行末尾的文件名。核对远端摘要与本地原件一致后，再用公开下载链接复查。
+GitHub 会过滤附件名中的汉字。上传时将完整文件名用作页面显示标签，将下载文件名设为 `v1.3.0-win-x64.exe` 和 `v1.3.0-win-x64.zip`，随版本更新。保留 EXE 和 ZIP 的原始内容，只替换发布用 `SHA256SUMS.txt` 每行末尾的文件名。核对远端摘要与本地原件一致后，再用公开下载链接复查。
 
 ## 可选数据维护
 
@@ -157,6 +159,7 @@ GitHub 会过滤附件名中的汉字。上传时将完整文件名用作页面�
 | 命令 | 输入与作用 |
 | --- | --- |
 | `python catalog.py` | 读取放在 `data/source.json` 的 [bangumi-data](https://github.com/bangumi-data/bangumi-data) 和 `data/manami.json` 的 [Anime Offline Database](https://github.com/manami-project/anime-offline-database) 完整 JSON，生成基础目录。 |
+| `python -B catalog.py --detail-tags data/source.json data/manami.json <归档.zip>` | 只重建 `data/detail_tags.json`。依次传入 bangumi-data 的 `dist/data.json`、Anime Offline Database 的 `anime-offline-database-minified.json` 和与详情快照同版的 Bangumi Archive ZIP，版本见 [NOTICE.md](NOTICE.md)。基础题材仅存增补的 ID。`_aliases` 保存同义词，`_bangumi` 保存作品展示标签的顺序。重启后本机接口 `GET /api/detail-tags` 提供压缩索引。 |
 | `python -B catalog.py --official-sites data/source.json` | 从 bangumi-data 的 `dist/data.json` 提取与基础目录 ID 对应的独立官网地址，单独重建 `data/official_sites.json`。更新时同步记录 NOTICE 中的来源版本。 |
 | `python catalog.py --titles <归档.zip>` | 读取 [Bangumi Archive](https://github.com/bangumi/Archive/releases/tag/archive) 中的 `subject.jsonlines`，按动画 ID 为基础目录、补充条目和放送表生成 `data/bangumi_titles.json`。重建目录后可再运行此命令，并同步更新 NOTICE 中的快照日期。 |
 | `python -B detail_archive.py <归档.zip>` | 使用同一份官方 ZIP 的原始文件名，按作品、角色和人物 ID 生成 `data/bangumi_details.jsonl`。首行是快照日期，其余每行一部动画。更新时核对 [官方校验值](https://github.com/bangumi/Archive/blob/master/aux/latest.json)、收录数量和 NOTICE 中的版本。原始 ZIP 不随应用分发。 |

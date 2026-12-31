@@ -104,6 +104,12 @@ def paused(settings):
     return preferences(settings)['paused']
 
 
+def image_file(path, limit):
+    """Check a regular file's type and size without following symlinks."""
+    info = path.lstat()
+    return stat.S_ISREG(info.st_mode) and 0 < info.st_size <= limit
+
+
 def image_entries(root, suffixes=('.jpg',)):
     """Reuse directory metadata for regular image files at the top level only."""
     try:

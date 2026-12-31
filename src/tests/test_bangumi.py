@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from email.utils import formatdate
 from http.client import HTTPConnection, IncompleteRead
+import gzip
 import io
 import json
 import os
@@ -87,8 +88,82 @@ class CatalogCacheTest(unittest.TestCase):
         self.assertEqual(self.load(20)['score'], 8)
         self.assertEqual(self.load(20)['eps'], 11)
 
+    def test_old_index_reloads_studio_tags_even_when_basic_ratings_are_newer(self):
+        self.item.update(studio='', tags=['动作'])
+        tags = ['2026年10月','漫画改','SILVERLINK.']
+        series.save(self.detail, dict(id=KEY, score=4, tags=tags, staff=[['制作','制作委员会']]))
+        os.utime(self.detail, (1,1))
+        meta = self.detail.stat()
+        old_token = [meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns]
+        series.save(self.index, {self.detail.name:[old_token,dict(id=KEY,score=4)]})
+        series.save(self.basic, dict(id=KEY, score=8))
+        item = self.load()
+        self.assertEqual(item['score'], 8)
+        self.assertEqual(item['subjectTags'], tags)
+        self.assertNotIn('animationStudio', item)
+        self.assertEqual((item['studio'],item['tags']), ('',['动作']))
+        with patch.object(series,'cached',wraps=series.cached) as read:
+            self.assertEqual(self.load(), item)
+            read.assert_not_called()
+
+    def test_index_recovers_skipped_tags_without_changing_catalog_genres(self):
+        self.item.update(studio='passione co., ltd.', tags=['喜剧','剧情','校园','日常'])
+        series.save(self.detail, dict(id=KEY, score=6, tags=['漫画改','投资']))
+        meta = self.detail.stat()
+        old_token = [meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns, False]
+        series.save(self.index, {self.detail.name:[old_token,dict(id=KEY,score=6)]})
+        item = self.load()
+        self.assertEqual(item['subjectTags'], ['漫画改','投资'])
+        self.assertEqual(item['tags'], self.item['tags'])
+        with patch.object(series,'cached',wraps=series.cached) as read:
+            self.assertEqual(self.load(), item)
+            read.assert_not_called()
+
+    def test_person_links_are_a_fallback_and_never_replace_an_explicit_credit(self):
+        self.item.update(studio='catalog', tags=['奇幻'])
+        series.save(series.CACHE/f'{KEY}-persons.json', [
+            dict(role='制作',name='委员会'), dict(role='动画制作',name='甲'),
+            dict(role='动画制作',name='乙'), dict(role='动画制作',name='甲')])
+        info = dict(id=KEY, summary='test', tags=['漫画改'])
+        series.save(self.detail, info)
+        item = self.load()
+        self.assertEqual(item['animationStudio'], '甲 / 乙')
+        self.assertEqual(item['subjectTags'], ['漫画改'])
+        self.assertEqual((item['studio'],item['tags']), ('catalog',['奇幻']))
+        with patch.object(series,'cached',wraps=series.cached) as read:
+            self.assertEqual(self.load(), item)
+            read.assert_not_called()
+        series.save(self.detail, dict(info, staff=[['动画制作','丙'],['导演','名']]))
+        self.assertEqual(self.load()['animationStudio'], '丙')
+        self.item['tags'] = []
+        self.assertEqual(self.load()['subjectTags'], ['漫画改'])
+
+    def test_live_studios_and_fallback_tags_reach_both_lists(self):
+        item = dict(self.item, pic='', studio='', tags=[])
+        info = series.decode('subject',dict(id=KEY, name='A', tags=[dict(name='漫画改')],
+                             infobox=[dict(key='动画制作',value='甲'),
+                                      dict(key='动画制作',value=[dict(v='乙'),dict(v='甲')])]))
+        server.merge(item,info)
+        with patch.multiple(server,CAT={KEY:item},NEXT_CHECK=float('inf')):
+            catalog = json.loads(gzip.decompress(server.catalog_response()))
+            calendar = json.loads(gzip.decompress(server.calendar_response()))['items']
+        for row in (catalog[0],calendar[0]):
+            self.assertEqual(row['animationStudio'], '甲 / 乙')
+            self.assertEqual(row['subjectTags'], ['漫画改'])
+            self.assertEqual(row['tags'], [])
+            self.assertNotIn('staff', row)
+
 
 class ArchiveTest(unittest.TestCase):
+    def test_index_keeps_studios_from_both_staff_and_persons(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = folder / detail_archive.FILENAME
+        rows = [dict(date='2026-12-30'), dict(id='1', staff=[['制作','委员会'],['动画制作','甲']]),
+                dict(id='2', persons=[['动画制作','乙'],['动画制作','丙']]),
+                dict(id='3', staff=[['制作','委员会']])]
+        path.write_text('\n'.join(map(json.dumps,rows)),encoding='utf8')
+        self.assertEqual(detail_archive.Index(path).studios, {'1':'甲','2':'乙 / 丙'})
+
     def test_offline_data_matches_bangumi_ids_and_package(self):
         self.assertIn(detail_archive.FILENAME, build_windows.DATA.split())
         self.assertTrue(series.ARCHIVE.offsets.keys() <= server.CAT.keys())
@@ -148,6 +223,28 @@ class DetailTest(unittest.TestCase):
             series.get(KEY,'subject',need_site=True)
         with self.assertRaises(TimeoutError):
             series.get(KEY,'characters',fresh_only=True)
+
+    def test_card_reads_only_subject_caches_and_skips_an_unneeded_archive(self):
+        full = self.root/f'{KEY}-subject.json'
+        basic = self.root/f'{KEY}.json'
+        series.save(full,dict(id=KEY,summary='旧简介',staff=[['导演','甲']]))
+        os.utime(full,(1,1))
+        series.save(basic,dict(id=KEY,summary='新简介'))
+        expected = series.local(KEY)['parts']['subject']
+        with patch.object(series.ARCHIVE,'get',side_effect=AssertionError('unexpected archive read')), \
+                patch.object(series,'cached',wraps=series.cached) as read:
+            view = series.local(KEY,only='subject')
+        self.assertEqual([call.args[0] for call in read.call_args_list],[full,basic])
+        self.assertEqual(view['parts'],{'subject':expected})
+        self.assertEqual(expected['summary'],'新简介')
+        self.assertEqual(expected['staff'],[['导演','甲']])
+        self.assertFalse(view['fresh'])
+        full.write_bytes(b'{')
+        fallback = series.local(KEY,only='subject')
+        self.assertEqual(fallback['archived'],['subject'])
+        self.assertEqual(fallback['parts']['subject'],series.local(KEY)['parts']['subject'])
+        with self.assertRaises(ValueError):
+            series.local(KEY,only='../unknown')
 
     def test_legacy_episode_conflict_is_checked_on_demand_without_expiring_other_parts(self):
         legacy=dict(id=KEY,eps=11,summary='旧资料')
@@ -350,9 +447,111 @@ class DetailTest(unittest.TestCase):
         self.download.assert_not_called()
         self.assertGreater(request('/api/bgm/'+KEY)[1]['score'],0)
         self.assertEqual(server.CAT[KEY]['score'],0)
+        with patch.object(series,'get',return_value=[dict(role='动画制作',name='甲')]):
+            self.assertEqual(request(prefix+'persons?live=1')[0],200)
+        self.assertEqual(request('/api/bgm/'+KEY+'?local=1')[1]['animationStudio'],'甲')
+        with patch.object(bangumi,'meta',return_value=dict(id=KEY,tags=['SILVERLINK.'])):
+            self.assertEqual(request('/api/bgm/'+KEY)[1]['subjectTags'],['SILVERLINK.'])
         self.assertEqual(request(prefix+'characters?live=1')[0],502)
         self.download.side_effect=[HTTPError('',429,'limit',{'Retry-After':'65'},None)]
         status,_,wait=request(prefix+'subject?live=1')
         self.assertEqual(status,503)
         self.assertGreater(int(wait),60)
         self.assertEqual(request(prefix+'local')[0],200)
+
+
+class DetailTagsTest(unittest.TestCase):
+    def test_exact_ids_site_priority_duplicates_and_catalog_scope(self):
+        import catalog
+        def item(**sites):
+            return dict(title='同名作品', begin='2020-01-01', type='tv',
+                        sites=[dict(site=k, id=v) for k,v in sites.items()])
+        items = [item(bangumi=1, aniList=22, mal=11), item(bangumi=1, aniList=22),
+                 item(aniList=22), item(bangumi=2, anidb=33), item(bangumi=3, mal=1),
+                 item(bangumi=4, mal=11), item(bangumi=5, mal=55)]
+        database = [
+            dict(sources=['https://myanimelist.net/anime/11'], tags=['based on a manga', 'based on a 4-koma manga']),
+            dict(sources=['https://anilist.co/anime/22'], tags=['band', 'musical band']),
+            dict(sources=['https://anidb.net/anime/33'], tags=['time loop']),
+            dict(sources=['https://myanimelist.net/anime/55'], tags=['hentai', 'time loop']),
+        ]
+        groups = catalog.detail_tags(items, database, {'1','aniList22','2','3','5'})
+        self.assertEqual(groups['原作来源']['漫画改'], ['1'])
+        self.assertEqual(groups['改编细分']['四格改'], ['1'])
+        self.assertEqual(groups['兴趣文化']['乐队'], ['aniList22'])
+        self.assertEqual(groups['世界设定']['时间循环'], ['2'])
+
+    def test_context_limits_incidental_or_ambiguous_matches(self):
+        import catalog
+        items = [dict(type='movie' if i == 3 else 'tv', begin='2020-01-01',
+                      sites=[dict(site='mal', id=i)]) for i in range(1, 6)]
+        database = [dict(sources=[f'https://myanimelist.net/anime/{i}'],
+                         duration=dict(unit='SECONDS', value=1200 if i == 4 else 300),
+                         episodes=1 if i == 5 else 12,
+                         tags=['short episodes', 'detective', 'baseball'] +
+                              (['mystery', 'sports'] if i == 1 else [])) for i in range(1, 6)]
+        groups = catalog.detail_tags(items, database, {f'mal{i}' for i in range(1, 6)})
+        self.assertEqual(groups['故事看点']['推理'], ['mal1'])
+        self.assertEqual(groups['体育竞技']['棒球'], ['mal1'])
+        self.assertEqual(groups['表现形式']['泡面番'], ['mal1', 'mal2'])
+
+    def test_bangumi_classifications_aliases_and_catalog_supplements(self):
+        import catalog
+        genres = {'1': ['奇幻'], '2': [], '3': [], '4': []}
+        groups = catalog.detail_tags([], [], genres)
+        groups['原作来源']['原创'].extend(['2', '4'])
+        groups['原作来源']['游戏改'].append('1')
+        groups['改编细分']['手游改'].append('1')
+        groups['受众']['少年向'].append('2')
+        subjects = [
+            dict(id=1, type=2, meta_tags=['漫画改', '奇幻'], tags=[
+                dict(name='漫改', count=100), dict(name='原创', count=35), dict(name='治愈', count=5),
+                dict(name='萌系', count=4), dict(name='其它文字', count=88)]),
+            dict(id=2, type=2, meta_tags=['青年向'], tags=[dict(name='轻改', count=25)]),
+            dict(id=3, type=1, meta_tags=['漫画改']),
+            dict(id=5, type=2, meta_tags=['漫画改']),
+        ]
+        featured = catalog.add_bangumi_tags(groups, map(json.dumps, subjects), genres)
+        self.assertEqual(featured, {'1': ['漫画改', '奇幻', '治愈'], '2': ['青年向', '轻小说改']})
+        tags = {t: ids for group in groups.values() for t, ids in group.items() if ids}
+        self.assertEqual(tags, {'漫画改': ['1'], '治愈': ['1'], '原创': ['4'],
+                                '青年向': ['2'], '小说改': ['2'], '轻小说改': ['2']})
+
+    def test_bundled_index_matches_public_catalog_and_ordered_labels(self):
+        import catalog
+        self.assertIn('detail_tags.json', build_windows.DATA.split())
+        items = catalog.read('catalog.json')
+        ids = {a['id'] for a in items}
+        genres = {a['id']: a['tags'] for a in items}
+        known = set()
+        groups = catalog.read('detail_tags.json')
+        self.assertEqual(groups.pop('_aliases'), catalog.TAG_ALIASES)
+        featured = groups.pop('_bangumi')
+        self.assertEqual(list(groups), list(catalog.DETAIL_TAGS))
+        self.assertEqual(set(groups['基础题材']), {tag for a in items for tag in a['tags']})
+        for name, labels in groups.items():
+            self.assertEqual(list(labels), list(catalog.DETAIL_TAGS[name]))
+            for tag, keys in labels.items():
+                with self.subTest(group=name, tag=tag):
+                    self.assertNotIn(tag, known)
+                    known.add(tag)
+                    if name != '基础题材':
+                        self.assertTrue(keys)
+                    self.assertFalse(any(tag in genres[key] for key in keys))
+                    self.assertEqual(keys, sorted(set(keys)))
+                    self.assertFalse(set(keys) - ids)
+        sources = groups['原作来源']
+        self.assertTrue(set(catalog.TAG_ALIASES.values()) <= known)
+        self.assertTrue(set(catalog.TAG_ALIASES).isdisjoint(known))
+        combined = {key: set(tags) for key, tags in genres.items()}
+        for labels in groups.values():
+            for tag, keys in labels.items():
+                for key in keys:
+                    combined[key].add(tag)
+        for key, tags in featured.items():
+            self.assertEqual(len(tags), len(set(tags)))
+            self.assertTrue(set(tags) <= combined[key])
+        self.assertTrue(set(sources['轻小说改']) <= set(sources['小说改']))
+        self.assertIn('400602', sources['漫画改'])
+        self.assertIn('400602', groups['特色题材']['公路片'])
+        self.assertIn('9717', groups['风格氛围']['致郁'])
